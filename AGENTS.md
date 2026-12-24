@@ -2,7 +2,7 @@
 
 ## Scope and Stack
 
-KeyMeter is an offline, privacy-focused keyboard and mouse activity meter for Linux X11 and Windows. Use stable Rust, edition 2024, and SQLite. Phase 1 is an independent collector. Do not initialize Tauri, React, TypeScript, Vite, or frontend dependencies until Phase 2 is explicitly authorized.
+KeyMeter is an offline, privacy-focused keyboard and mouse activity meter. Native capture currently supports Linux X11. Windows and Linux Wayland are planned targets, with Wayland support subject to the Phase 1 feasibility decision. Use stable Rust, edition 2024, and SQLite. Phase 1 is an independent collector. Do not initialize Tauri, React, TypeScript, Vite, or frontend dependencies until Phase 2 is explicitly authorized.
 
 ## Organization and Architecture
 
