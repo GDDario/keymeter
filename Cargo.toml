@@ -1,0 +1,20 @@
+[workspace]
+members = ["apps/collector"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[workspace.dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+directories = "6.0.0"
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled", "fallible_uint"] }
+tempfile = "3.27.0"

@@ -1,0 +1,70 @@
+# KeyMeter
+
+Offline-first, privacy-focused keyboard and mouse activity statistics for Linux X11 and Windows. Store aggregates only: no characters, key sequences, clipboard, screenshots, window contents, or remote activity transmission.
+
+## Current scope
+
+The Rust collector counts keyboard and mouse activity on Linux X11 and stores UTC daily totals in SQLite: keypresses, clicks, scroll steps, and pointer distance in device units. A command line starts it in the background, pauses, resumes, stops, and shows daily totals; one monitor runs per user. Hourly metrics, autostart, Windows capture, and IPC are future milestones. No Tauri application or frontend dependencies are initialized.
+
+## Repository
+
+```text
+apps/collector/src/
+  domain/          Pure metrics and invariants
+  application/     Event processing and repository port
+  infrastructure/  SQLite, migrations, storage location
+  platform/        Linux XInput2 adapter
+  lib.rs           Testable library target
+  main.rs          Executable composition root
+apps/collector/tests/  Real SQLite and CLI integration tests
+apps/desktop/          Phase 2 documentation only
+docs/                  Architecture, conventions, testing, roadmap, ADRs
+crates/                Reserved for justified shared crates
+scripts/               Reserved for useful automation
+```
+
+## Build and verify
+
+Install stable Rust with rustfmt and Clippy, plus a C compiler/toolchain for bundled SQLite (on Xubuntu: `build-essential`). No system SQLite or X11 development package, Node, webview, Tauri, elevated privileges, or `/dev/input` access is needed.
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release
+```
+
+For reproducible Cargo operations add `--locked`; when all dependencies are cached, `--offline` also works. These gates are verified on Linux; Windows compilation and native-session tests need their respective environments. Rust 1.85 is the declared edition baseline, not a claim that minimum-version builds were tested.
+
+## Monitor activity
+
+```bash
+cargo install --locked --path apps/collector   # puts keymeter on PATH
+keymeter start            # count in the background
+keymeter status           # running, paused, or stopped
+keymeter stats            # today
+keymeter stats --days 7   # last seven days
+keymeter pause
+keymeter resume
+keymeter stop             # save and exit
+```
+
+Without installing, use `./target/release/keymeter` after `cargo build --release`. `stats [YYYY-MM-DD] [--days N]` ends at the given day (default today) and covers up to 366 days. `monitor` runs in the foreground until Ctrl+C. A background monitor logs status and errors, never input events, to `monitor.log` beside the database.
+
+Counts reach the database every 5 seconds. Days are UTC. Linux X11 only; Wayland sessions are refused. See [capture semantics](docs/adr/0003-native-monitoring.md) for what each total means.
+
+## Run the synthetic slice
+
+```bash
+cargo run -p keymeter-collector -- synthetic-keypress 2026-11-09T12:00:00Z --database /tmp/keymeter-demo/statistics.sqlite3
+```
+
+The first invocation prints `2026-11-09 keypresses=1`; repeating it adds another count. Use an explicit disposable database to keep synthetic statistics separate from real data. This command only injects an event. A timestamp must contain an RFC3339 offset; buckets always use its UTC day.
+
+Without `--database`, use `directories::ProjectDirs::data_local_dir()` for `keymeter` plus `statistics.sqlite3` (Linux: `$XDG_DATA_HOME/keymeter/statistics.sqlite3`, normally `~/.local/share/keymeter/statistics.sqlite3`; Windows: the per-user local application data location). New Unix directories/files use 0700/0600. Existing path permissions are not changed; custom paths should stay private and on a local filesystem. Windows files inherit directory ACLs; explicit ACL hardening needs Windows validation before production distribution.
+
+Pending aggregates exist only in memory until an explicit transactional flush. Normal completion flushes; forced termination can lose pending counts. Only committed totals are queried. No raw event records are stored. See [architecture](docs/architecture.md) for capacity, overflow, time, and durability contracts.
+
+## Contributing and next steps
+
+Read [AGENTS.md](AGENTS.md), [conventions](docs/conventions.md), [testing](docs/testing.md), and [ADRs](docs/adr/README.md). TDD is mandatory. Follow the [roadmap](docs/roadmap.md): hourly and history rules, remaining lifecycle behavior, then Windows. Wayland global monitoring is unsupported; no OS restriction bypass is planned. Phase 2 will add Tauri 2, React, strict TypeScript, and Vite only after authorization.
