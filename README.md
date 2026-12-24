@@ -1,10 +1,10 @@
 # KeyMeter
 
-Offline-first, privacy-focused keyboard and mouse activity statistics for Linux X11 and Windows. Store aggregates only: no characters, key sequences, clipboard, screenshots, window contents, or remote activity transmission.
+Offline-first, privacy-focused keyboard and mouse activity statistics. Linux X11 is supported today. Windows and Linux Wayland are planned targets, with Wayland support subject to a feasibility investigation. Store aggregates only: no characters, key sequences, clipboard, screenshots, window contents, or remote activity transmission.
 
 ## Current scope
 
-The Rust collector counts keyboard and mouse activity on Linux X11 and stores UTC daily totals in SQLite: keypresses, clicks, scroll steps, and pointer distance in device units. A command line starts it in the background, pauses, resumes, stops, and shows daily totals; one monitor runs per user. Hourly metrics, autostart, Windows capture, and IPC are future milestones. No Tauri application or frontend dependencies are initialized.
+The Rust collector counts keyboard and mouse activity on Linux X11 and stores UTC daily totals in SQLite: keypresses, clicks, scroll steps, and pointer distance in device units. A command line starts it in the background, pauses, resumes, stops, and shows daily totals; one monitor runs per user. Hourly metrics, autostart, Windows capture, IPC, and Wayland feasibility are future work. No Tauri application or frontend dependencies are initialized.
 
 ## Repository
 
@@ -67,4 +67,4 @@ Pending aggregates exist only in memory until an explicit transactional flush. N
 
 ## Contributing and next steps
 
-Read [AGENTS.md](AGENTS.md), [conventions](docs/conventions.md), [testing](docs/testing.md), and [ADRs](docs/adr/README.md). TDD is mandatory. Follow the [roadmap](docs/roadmap.md): hourly and history rules, remaining lifecycle behavior, then Windows. Wayland global monitoring is unsupported; no OS restriction bypass is planned. Phase 2 will add Tauri 2, React, strict TypeScript, and Vite only after authorization.
+Read [AGENTS.md](AGENTS.md), [conventions](docs/conventions.md), [testing](docs/testing.md), and [ADRs](docs/adr/README.md). TDD is mandatory. Follow the [roadmap](docs/roadmap.md) for hourly and history rules, remaining lifecycle behavior, Windows, IPC, and the Wayland investigation. Wayland global monitoring is currently unsupported. Any future support must respect OS access restrictions and user consent. Phase 2 will add Tauri 2, React, strict TypeScript, and Vite only after authorization.
