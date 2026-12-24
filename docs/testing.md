@@ -24,3 +24,5 @@ Use descriptive snake_case test names, such as `failed_flush_keeps_pending_count
 ## Commands
 
 Run `cargo test --workspace`; focus with `cargo test -p keymeter-collector <test_name>` or `cargo test -p keymeter-collector --test sqlite`. Formatting, Clippy, and release commands are listed in [README](../README.md). Linux results do not establish Windows build or native behavior correctness. Windows CI and Xubuntu X11 integration are required before those adapters ship.
+
+The [GitHub Actions workflow](../.github/workflows/tests.yml) runs formatting, Clippy, tests, and a release build on Linux for every pull request and push to `main`. The same workflow runs Clippy and tests on Windows. Native X11 integration remains opt-in.
