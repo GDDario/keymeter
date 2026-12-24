@@ -62,6 +62,7 @@ fn counts(
         .map_or_else(Counts::default, DailyStatistics::counts))
 }
 
+#[cfg(target_os = "linux")]
 fn summary(
     collector: &Collector<SqliteRepository>,
     day: NaiveDate,

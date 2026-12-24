@@ -28,8 +28,10 @@ Never capture or persist characters, key sequences, clipboard, screenshots, pass
 
 ## Workflow and Definition of Done
 
+Use the [worktree skill](.agents/skills/worktree/SKILL.md) to create, open, or remove linked worktrees.
+
 Keep changes scoped to the [roadmap](docs/roadmap.md); update documentation and ADRs when contracts change. Bound memory, separate capture/aggregation/persistence, and avoid event-by-event SQLite writes. Document data-loss limits and platform limitations.
 
-Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo build --release` for executable changes. Done means tested behavior, passing applicable gates, updated docs, and explicitly reported unavailable platform checks. PRs explain purpose, validation, and linked issues. Use concise imperative commit subjects; no verified history convention exists yet.
+Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo build --release` for executable changes. Done means tested behavior, passing applicable gates, updated docs, and explicitly reported unavailable platform checks. PRs explain purpose, validation, and linked issues. Use [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) with concise imperative subjects: `<type>[optional scope]: <description>`. Release notes are built from `feat`, `fix`, and `perf` commits.
 
 Before any commit or push, check the computer's current local date and time. From 09:00 inclusive to 18:00 exclusive, do not commit or push unless the user explicitly requested that action. Complete other authorized work, leave changes for review, and tell the user that committing or pushing must wait until outside that window.
