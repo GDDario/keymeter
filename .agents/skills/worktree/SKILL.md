@@ -16,12 +16,14 @@ Treat `remove`, `delete`, `rm`, `drop`, `cleanup`, and equivalent wording in any
 
 Use the first entry of `git worktree list --porcelain` as the base repository. The session may already be in a linked worktree.
 
-Place linked worktrees in `<base>/../keymeter.worktrees`. Replace every `/` in the branch name with `-` for the directory name. For example, `feature/input-history` goes in `keymeter.worktrees/feature-input-history`.
+Branch names are untrusted input: Git allows characters such as `$`, `(` and `;` in them. Before using a name in any command, require it to match `^[A-Za-z0-9][A-Za-z0-9._/-]*$` and pass `git check-ref-format --branch`. Otherwise, stop and ask the user. Paths can contain such characters too: in the commands below, `<path>`, `<base>` and `<branch>` stand for quoted shell variables, such as `"$path"`, or separate process arguments. Never paste their text into a command.
+
+Place linked worktrees in `<base>/../keymeter.worktrees`, and always pass the absolute path to Git. Replace every `/` in the branch name with `-` for the directory name. For example, `feature/input-history` goes in `keymeter.worktrees/feature-input-history`.
 
 ## Open
 
 1. Check `git worktree list --porcelain`. If the requested branch is already checked out, use its registered path. If the destination is occupied by a different branch, a detached worktree, or another directory, report the collision and ask for a different path.
-2. For a new worktree, validate the branch name with `git check-ref-format --branch` and run `git fetch origin`. From the base repository, use the matching command:
+2. For a new worktree, run `git fetch origin`. From the base repository, use the matching command:
    - Local branch exists: `git worktree add -- "<path>" "<branch>"`
    - Only the remote branch exists: `git worktree add --track -b "<branch>" -- "<path>" "origin/<branch>"`
    - New branch: `git worktree add --no-track -b "<branch>" -- "<path>" origin/main`
@@ -32,7 +34,7 @@ Cargo resolves dependencies during the build. Each worktree has its own `target/
 
 ## Isolate manual runs
 
-Linux worktrees share the default per-user database and the one-monitor-per-user lock. For a manual run, create a private temporary directory and use both a dedicated `XDG_RUNTIME_DIR` and an explicit `--database` path inside that directory.
+Linux worktrees share the default per-user database and the one-monitor-per-user lock. Before starting a monitor, run `pgrep -u "$(id -u)" -ax keymeter`, which also finds monitors started with another environment. If one is running, do not start a second one on the same display: a separate `XDG_RUNTIME_DIR` bypasses the lock, and both would count the same input. Ask the user to stop it, or use an isolated X server as described in the [testing guide](../../../docs/testing.md). For a manual run, create a private temporary directory and use both a dedicated `XDG_RUNTIME_DIR` and an explicit `--database` path inside that directory.
 
 ```bash
 run_dir="$(mktemp -d)" || exit 1
@@ -45,7 +47,7 @@ Use the same environment and database for start, status, pause, resume, stop, an
 
 ## Remove
 
-1. Match the named branch or current directory to a registered linked worktree. At the base repository with no name, list the worktrees and ask which one to remove. Keep the base repository and limit removal to the requested worktrees.
+1. Match the exact branch (`refs/heads/<branch>`) or the current directory to a registered linked worktree, and use its registered path. Never match by directory name: `feature/a` and `feature-a` share one. At the base repository with no name, list the worktrees and ask which one to remove. Keep the base repository and limit removal to the requested worktrees.
 2. Check for work or processes that removal could affect:
    - `git -C "<path>" status --porcelain --untracked-files=all` must be empty. Review ignored files for local data that should be kept, including any manual-run database.
    - On a detached HEAD, `git -C "<path>" log --oneline HEAD --not --branches --remotes` must be empty.
