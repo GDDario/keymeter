@@ -179,6 +179,38 @@ fn stats_defaults_to_today_alone() {
     assert_eq!(stdout(&output).lines().count(), 2);
 }
 
+#[test]
+fn days_and_totals_do_not_depend_on_the_time_zone() {
+    let directory = tempdir().unwrap();
+    let zones = ["Pacific/Kiritimati", "Pacific/Pago_Pago"];
+    let tables = zones.map(|zone| {
+        let path = directory.path().join(zone.replace('/', "-"));
+        let run = |arguments: &[&str]| {
+            let output = collector()
+                .env("TZ", zone)
+                .args(arguments)
+                .arg("--database")
+                .arg(&path)
+                .output()
+                .unwrap();
+            stdout(&output).to_owned()
+        };
+        for instant in ["2026-11-09T00:30:00Z", "2026-11-09T23:30:00Z"] {
+            run(&["synthetic-keypress", instant]);
+        }
+        run(&["stats", "2026-11-10", "--days", "3"])
+    });
+    for table in tables {
+        assert_eq!(
+            table,
+            "day (UTC)   keypresses  clicks  scroll_steps  motion_units\n\
+             2026-11-08           0       0             0             0\n\
+             2026-11-09           2       0             0             0\n\
+             2026-11-10           0       0             0             0\n"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn controls_report_a_stopped_monitor() {
@@ -197,6 +229,28 @@ fn controls_report_a_stopped_monitor() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("not running"));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn controls_without_a_runtime_directory_leave_a_missing_database_alone() {
+    let directory = tempdir().unwrap();
+    let control = |command: &str| {
+        collector()
+            .env_remove("XDG_RUNTIME_DIR")
+            .args([command, "--database"])
+            .arg(directory.path().join("missing/statistics.sqlite3"))
+            .output()
+            .unwrap()
+    };
+    assert_eq!(stdout(&control("status")), "stopped\n");
+    assert_eq!(stdout(&control("stop")), "not running\n");
+    for command in ["pause", "resume"] {
+        let output = control(command);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("not running"));
+    }
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
 }
 
 #[cfg(target_os = "linux")]
@@ -220,4 +274,48 @@ fn monitor_refuses_wayland_and_missing_display_without_creating_storage() {
             assert!(!path.exists());
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn held(path: &std::path::Path) -> std::fs::File {
+    let file = std::fs::File::create(path).unwrap();
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    file
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn occupied_lock_without_state_does_not_report_stopped() {
+    let directory = tempdir().unwrap();
+    let _starting = held(&directory.path().join("keymeter.lock"));
+    for command in ["status", "stop"] {
+        let output = collector()
+            .env("XDG_RUNTIME_DIR", directory.path())
+            .arg(command)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("occupied"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn start_waits_through_a_child_that_has_not_published_yet() {
+    let directory = tempdir().unwrap();
+    let _database_in_use = held(&directory.path().join("statistics.sqlite3.lock"));
+    let output = collector()
+        .env_remove("WAYLAND_DISPLAY")
+        .env("XDG_SESSION_TYPE", "x11")
+        .env("DISPLAY", "no-server")
+        .env("XDG_RUNTIME_DIR", directory.path())
+        .args(["start", "--database"])
+        .arg(directory.path().join("statistics.sqlite3"))
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("another monitor is using this database"),
+        "{error}"
+    );
 }

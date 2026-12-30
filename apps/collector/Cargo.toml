@@ -24,3 +24,6 @@ workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
 signal-hook = "0.4"
 x11rb = { version = "0.14", features = ["xinput"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.14", features = ["xinput", "xtest"] }
