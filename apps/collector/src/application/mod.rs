@@ -191,6 +191,36 @@ mod tests {
     }
 
     #[test]
+    fn offsets_and_clock_rollback_do_not_reclassify_committed_days() {
+        let mut collector = Collector::new(MemoryRepository::default());
+        collector
+            .record(keypress("2026-11-10T00:30:00+02:00"))
+            .unwrap();
+        collector
+            .record(keypress("2026-11-09T20:30:00-04:00"))
+            .unwrap();
+        collector.flush().unwrap();
+        collector.record(keypress("2026-11-09T23:00:00Z")).unwrap();
+        collector.flush().unwrap();
+        assert_eq!(
+            collector
+                .daily("2026-11-09".parse().unwrap())
+                .unwrap()
+                .unwrap()
+                .keypresses(),
+            2
+        );
+        assert_eq!(
+            collector
+                .daily("2026-11-10".parse().unwrap())
+                .unwrap()
+                .unwrap()
+                .keypresses(),
+            1
+        );
+    }
+
+    #[test]
     fn pending_days_are_bounded_and_capacity_recovers_after_flush() {
         let mut collector = Collector::new(MemoryRepository::default());
         let start: chrono::DateTime<chrono::Utc> = "2026-01-01T00:00:00Z".parse().unwrap();

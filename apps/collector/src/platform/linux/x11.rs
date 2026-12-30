@@ -41,7 +41,15 @@ pub struct X11Capture {
 
 impl X11Capture {
     pub fn connect() -> Result<Self, CaptureError> {
-        let (connection, screen) = x11rb::connect(None)?;
+        Self::connect_display(None)
+    }
+
+    pub fn connect_to(display: &str) -> Result<Self, CaptureError> {
+        Self::connect_display(Some(display))
+    }
+
+    fn connect_display(display: Option<&str>) -> Result<Self, CaptureError> {
+        let (connection, screen) = x11rb::connect(display)?;
         let version = connection.xinput_xi_query_version(2, 2)?.reply()?;
         if (version.major_version, version.minor_version) < (2, 1) {
             return Err("XInput 2.1 or newer is required".into());

@@ -1,9 +1,19 @@
 #![allow(clippy::unwrap_used)]
 
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool, atomic::Ordering},
+    time::Duration,
+};
+
+use chrono::NaiveDate;
 use keymeter_collector::{
     application::{Collector, StatisticsRepository},
     domain::{ActivityEvent, Counts, DailyStatistics},
-    infrastructure::sqlite::SqliteRepository,
+    infrastructure::{
+        monitor::{Controls, Notice, queue, run},
+        sqlite::{SqliteRepository, StorageError},
+    },
 };
 use rusqlite::Connection;
 use tempfile::tempdir;
@@ -225,4 +235,101 @@ fn version_one_database_gains_mouse_totals_without_losing_keypresses() {
             motion_units: 8,
         }
     );
+}
+
+fn keypress(timestamp: &str) -> ActivityEvent {
+    ActivityEvent::KeyPress {
+        occurred_at: timestamp.parse().unwrap(),
+    }
+}
+
+fn committed_keypresses(path: &Path, day: &str) -> u64 {
+    SqliteRepository::open(path)
+        .unwrap()
+        .daily(day.parse().unwrap())
+        .unwrap()
+        .map_or(0, |statistics| statistics.keypresses())
+}
+
+struct StopAfterCommit {
+    sqlite: SqliteRepository,
+    stop: Arc<AtomicBool>,
+}
+
+impl StatisticsRepository for StopAfterCommit {
+    type Error = StorageError;
+
+    fn add_batch(&mut self, batch: &[DailyStatistics]) -> Result<(), Self::Error> {
+        self.sqlite.add_batch(batch)?;
+        self.stop.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn daily(&self, day: NaiveDate) -> Result<Option<DailyStatistics>, Self::Error> {
+        self.sqlite.daily(day)
+    }
+}
+
+#[test]
+fn flush_blocked_by_a_write_lock_is_retried_without_losing_or_doubling_counts() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("statistics.sqlite3");
+    let controls = Controls::default();
+    let mut collector = Collector::new(StopAfterCommit {
+        sqlite: SqliteRepository::open(&path).unwrap(),
+        stop: Arc::clone(&controls.stop),
+    });
+    let blocker = Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (sink, events) = queue(8);
+    sink.offer(keypress("2026-11-09T12:00:00Z"));
+    let mut failures = 0;
+
+    run(
+        &mut collector,
+        &events,
+        &sink.dropped(),
+        &controls,
+        Duration::ZERO,
+        |notice| {
+            assert!(
+                matches!(&notice, Notice::Problem(message) if message.contains("database is locked")),
+                "{notice}"
+            );
+            failures += 1;
+            blocker.execute_batch("ROLLBACK").unwrap();
+            sink.offer(keypress("2026-11-09T13:00:00Z"));
+        },
+    )
+    .unwrap();
+
+    assert_eq!(failures, 1);
+    drop(collector);
+    assert_eq!(committed_keypresses(&path, "2026-11-09"), 2);
+}
+
+#[test]
+fn events_on_both_sides_of_utc_midnight_are_saved_to_their_own_days_on_stop() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("statistics.sqlite3");
+    let controls = Controls::default();
+    controls.stop.store(true, Ordering::SeqCst);
+    let mut collector = Collector::new(SqliteRepository::open(&path).unwrap());
+    let (sink, events) = queue(8);
+    sink.offer(keypress("2026-11-09T23:59:59.999Z"));
+    sink.offer(keypress("2026-11-10T00:00:00Z"));
+
+    run(
+        &mut collector,
+        &events,
+        &sink.dropped(),
+        &controls,
+        Duration::from_secs(5),
+        |notice| panic!("{notice}"),
+    )
+    .unwrap();
+
+    drop(collector);
+    assert_eq!(committed_keypresses(&path, "2026-11-09"), 1);
+    assert_eq!(committed_keypresses(&path, "2026-11-10"), 1);
 }

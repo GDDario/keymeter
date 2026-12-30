@@ -34,7 +34,7 @@ Cargo resolves dependencies during the build. Each worktree has its own `target/
 
 ## Isolate manual runs
 
-Linux worktrees share the default per-user database and the one-monitor-per-user lock. Before starting a monitor, run `pgrep -u "$(id -u)" -ax keymeter`, which also finds monitors started with another environment. If one is running, do not start a second one on the same display: a separate `XDG_RUNTIME_DIR` bypasses the lock, and both would count the same input. Ask the user to stop it, or use an isolated X server as described in the [testing guide](../../../docs/testing.md). For a manual run, create a private temporary directory and use both a dedicated `XDG_RUNTIME_DIR` and an explicit `--database` path inside that directory.
+Linux worktrees share the default per-user database and the one-monitor-per-user lock. Before starting a monitor, run `pgrep -u "$(id -u)" -ax keymeter`, which also finds monitors started with another environment. If one is running, do not start a second one on the same display: a separate `XDG_RUNTIME_DIR` bypasses the per-user lock, and with another database both would count the same input. Ask the user to stop it, or use an isolated X server as described in the [testing guide](../../../docs/testing.md). For a manual run, create a private temporary directory and use both a dedicated `XDG_RUNTIME_DIR` and an explicit `--database` path inside that directory.
 
 ```bash
 run_dir="$(mktemp -d)" || exit 1
@@ -43,7 +43,7 @@ export XDG_RUNTIME_DIR="$run_dir"
 cargo run -p keymeter-collector -- status --database "$run_dir/statistics.sqlite3"
 ```
 
-Use the same environment and database for start, status, pause, resume, stop, and stats. The [Linux service](../../../apps/collector/src/service.rs) puts the lock at `$XDG_RUNTIME_DIR/keymeter.lock` when the variable is set and beside the chosen database with a `.lock` extension when it is unset. An explicit `--database` alone still uses the shared lock when the normal `XDG_RUNTIME_DIR` is set. Stop an isolated monitor before cleaning up its directory.
+Use the same environment and database for start, status, pause, resume, stop, and stats. The [Linux service](../../../apps/collector/src/service.rs) puts the control lock at `$XDG_RUNTIME_DIR/keymeter.lock` when the variable is set and beside the chosen database with a `.lock` extension when it is unset. `monitor` always holds the lock beside the database too. An explicit `--database` alone still uses the shared lock when the normal `XDG_RUNTIME_DIR` is set. Stop an isolated monitor before cleaning up its directory.
 
 ## Remove
 

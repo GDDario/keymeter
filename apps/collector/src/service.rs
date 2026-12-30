@@ -15,23 +15,23 @@ use keymeter_collector::{
     application::Collector,
     infrastructure::{
         instance::{self, InstanceLock, Request, State, Status},
-        monitor::{Controls, Notice, queue, run},
+        monitor::{Controls, Notice, PAUSE_REQUEST, RESUME_REQUEST, queue, run},
         sqlite::SqliteRepository,
     },
     platform::linux::x11::{X11Capture, ensure_supported_session},
 };
 use signal_hook::{
     consts::{SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2},
-    flag::register,
+    flag::{register, register_usize},
 };
 
 const POLL: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn lock_path(database: &Path) -> PathBuf {
+fn lock_path(database: &Path) -> std::io::Result<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map_or_else(
-        || database.with_extension("lock"),
-        |directory| PathBuf::from(directory).join("keymeter.lock"),
+        || instance::database_lock(database),
+        |directory| Ok(PathBuf::from(directory).join("keymeter.lock")),
     )
 }
 
@@ -50,10 +50,11 @@ pub fn monitor(database: &Path) -> Result<(), Box<dyn Error>> {
     for signal in [SIGHUP, SIGINT, SIGTERM] {
         register(signal, Arc::clone(&controls.stop))?;
     }
-    register(SIGUSR1, Arc::clone(&controls.pause))?;
-    register(SIGUSR2, Arc::clone(&controls.resume))?;
-    let mut collector = Collector::new(SqliteRepository::open(database)?);
-    let mut lock = InstanceLock::acquire(&lock_path(database))?;
+    register_usize(SIGUSR1, Arc::clone(&controls.request), PAUSE_REQUEST)?;
+    register_usize(SIGUSR2, Arc::clone(&controls.request), RESUME_REQUEST)?;
+    let repository = SqliteRepository::open(database)?;
+    let mut lock = InstanceLock::acquire(&lock_path(database)?, database)?;
+    let mut collector = Collector::new(repository);
     let (sink, events) = queue(4096);
     let dropped = sink.dropped();
     let capture = X11Capture::connect().map_err(|error| error.to_string())?;
@@ -91,7 +92,7 @@ pub fn monitor(database: &Path) -> Result<(), Box<dyn Error>> {
 
 pub fn start(database: &Path) -> Result<(), Box<dyn Error>> {
     ensure_session()?;
-    let lock = lock_path(database);
+    let lock = lock_path(database)?;
     if let Some(status) = instance::inspect(&lock)? {
         return Err(format!("already running, pid {}", status.pid).into());
     }
@@ -120,7 +121,7 @@ pub fn start(database: &Path) -> Result<(), Box<dyn Error>> {
             file.read_to_string(&mut reason)?;
             return Err(format!("monitor failed to start: {}", reason.trim()).into());
         }
-        if instance::inspect(&lock)?
+        if inspect_transient(&lock)?
             .is_some_and(|status| status.pid == child.id() && status.state != State::Starting)
         {
             println!("started, pid {}", child.id());
@@ -133,10 +134,24 @@ pub fn start(database: &Path) -> Result<(), Box<dyn Error>> {
     Err(format!("monitor did not start in time; see {}", log_path.display()).into())
 }
 
+fn inspect_transient(lock: &Path) -> std::io::Result<Option<Status>> {
+    match instance::inspect(lock) {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        result => result,
+    }
+}
+
 fn wait_until(lock: &Path, done: impl Fn(Option<Status>) -> bool) -> Result<(), Box<dyn Error>> {
     let deadline = Instant::now() + TIMEOUT;
     while Instant::now() < deadline {
-        if done(instance::inspect(lock)?) {
+        let status = match instance::inspect(lock) {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(POLL);
+                continue;
+            }
+            result => result?,
+        };
+        if done(status) {
             return Ok(());
         }
         thread::sleep(POLL);
@@ -145,14 +160,14 @@ fn wait_until(lock: &Path, done: impl Fn(Option<Status>) -> bool) -> Result<(), 
 }
 
 pub fn stop(database: &Path) -> Result<(), Box<dyn Error>> {
-    let lock = lock_path(database);
+    let lock = lock_path(database)?;
     let Some(status) = instance::inspect(&lock)? else {
         println!("not running");
         return Ok(());
     };
     instance::send(status, Request::Stop)?;
     wait_until(&lock, |status| status.is_none())?;
-    if !instance::stopped_cleanly(&lock)? {
+    if !instance::stopped_cleanly(&lock, status.pid)? {
         return Err("monitor exited without confirming the final save; see monitor.log".into());
     }
     println!("stopped");
@@ -164,11 +179,12 @@ fn change(database: &Path, request: Request) -> Result<(), Box<dyn Error>> {
         Request::Pause => (State::Paused, "paused"),
         _ => (State::Running, "resumed"),
     };
-    let lock = lock_path(database);
+    let lock = lock_path(database)?;
     let status = instance::inspect(&lock)?.ok_or("not running")?;
     instance::send(status, request)?;
+    let status_pid = status.pid;
     wait_until(&lock, |status| {
-        status.is_some_and(|status| status.state == expected)
+        status.is_some_and(|status| status.matches(status_pid, expected))
     })?;
     println!("{message}");
     Ok(())
@@ -183,7 +199,7 @@ pub fn resume(database: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 pub fn status(database: &Path) -> Result<(), Box<dyn Error>> {
-    match instance::inspect(&lock_path(database))? {
+    match instance::inspect(&lock_path(database)?)? {
         Some(status) => println!("{}, pid {}", status.state.name(), status.pid),
         None => println!("stopped"),
     }
