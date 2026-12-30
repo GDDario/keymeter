@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""Measure the release collector against private Xvfb servers. Prints counts only."""
+
+import ctypes
+import json
+import multiprocessing
+import os
+import platform
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+WARMUP = 3.0
+WINDOW = 30.0
+STEADY_RATE = 1000
+SCENARIOS = ("idle", "paused", "steady", "burst")
+KINDS = ("motion", "keys", "clicks", "scroll")
+# Per ten events: six motion, two keys, one click, one scroll step.
+MIX = (0, 1, 0, 2, 0, 1, 0, 3, 0, 0)
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class Interrupted(Exception):
+    pass
+
+
+def interrupt(number, _frame):
+    raise Interrupted(number)
+
+
+def die_with_parent():
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+
+
+def spawn(children, arguments, **options):
+    child = subprocess.Popen(
+        arguments, start_new_session=True, preexec_fn=die_with_parent, **options
+    )
+    children.append(child)
+    return child
+
+
+def start_server(children, inherited):
+    server = spawn(
+        children,
+        ["Xvfb", "-displayfd", "1", "-nolisten", "tcp"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    number = server.stdout.readline().decode().strip()
+    if not number.isdigit() or server.poll() is not None:
+        raise RuntimeError("could not start a private Xvfb")
+    display = f":{number}"
+    if display == inherited.split(".")[0]:
+        raise RuntimeError("Xvfb reported the inherited display; refusing to inject")
+    return server, display
+
+
+def inject(display, scenario, window_start, window_end, pipe):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    die_with_parent()
+    x11 = ctypes.CDLL("libX11.so.6")
+    xtest = ctypes.CDLL("libXtst.so.6")
+    handle, integer, long = ctypes.c_void_p, ctypes.c_int, ctypes.c_ulong
+    x11.XOpenDisplay.argtypes, x11.XOpenDisplay.restype = [ctypes.c_char_p], handle
+    x11.XFlush.argtypes = [handle]
+    x11.XSync.argtypes = [handle, integer]
+    x11.XCloseDisplay.argtypes = [handle]
+    xtest.XTestFakeKeyEvent.argtypes = [handle, ctypes.c_uint, integer, long]
+    xtest.XTestFakeButtonEvent.argtypes = [handle, ctypes.c_uint, integer, long]
+    xtest.XTestFakeRelativeMotionEvent.argtypes = [handle, integer, integer, long]
+    connection = x11.XOpenDisplay(display.encode())
+    if not connection:
+        raise RuntimeError("cannot open the private display")
+
+    counts = [0, 0, 0, 0]
+
+    def send(index):
+        kind = MIX[index % len(MIX)]
+        turn = counts[kind]
+        if kind == 0:
+            sign = 1 if turn % 2 == 0 else -1
+            xtest.XTestFakeRelativeMotionEvent(connection, 3 * sign, 4 * sign, 0)
+        elif kind == 1:
+            code = 38 + turn % 4
+            xtest.XTestFakeKeyEvent(connection, code, 1, 0)
+            xtest.XTestFakeKeyEvent(connection, code, 0, 0)
+        else:
+            button = (1, 3)[turn % 2] if kind == 2 else (4, 5)[turn % 2]
+            xtest.XTestFakeButtonEvent(connection, button, 1, 0)
+            xtest.XTestFakeButtonEvent(connection, button, 0, 0)
+        counts[kind] += 1
+
+    start = time.monotonic()
+    index, before, marked = 0, 0, None
+    while True:
+        now = time.monotonic()
+        if marked is None and now >= window_start:
+            before, marked = index, now
+        if now >= window_end:
+            break
+        if scenario == "steady":
+            delay = start + index / STEADY_RATE - now
+            if delay > 0:
+                time.sleep(delay)
+            send(index)
+            index += 1
+            x11.XFlush(connection)
+        else:
+            for _ in range(500):
+                send(index)
+                index += 1
+            x11.XSync(connection, 0)
+    x11.XSync(connection, 0)
+    finished = time.monotonic()
+    pipe.send({"counts": counts, "rate": (index - before) / (finished - marked)})
+    x11.XCloseDisplay(connection)
+
+
+def fields(path):
+    return dict(line.split(":", 1) for line in path.read_text().splitlines() if ":" in line)
+
+
+def cpu_and_switches(pid):
+    # schedstat and status describe one thread each, so sum every task.
+    nanoseconds, switches = 0, 0
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        nanoseconds += int((task / "schedstat").read_text().split()[0])
+        switches += int(fields(task / "status")["voluntary_ctxt_switches"])
+    return nanoseconds / 1e9, switches
+
+
+def sample(pid):
+    cpu, switches = cpu_and_switches(pid)
+    status = fields(Path(f"/proc/{pid}/status"))
+    try:
+        pss = int(fields(Path(f"/proc/{pid}/smaps_rollup"))["Pss"].split()[0])
+    except (OSError, KeyError):
+        pss = None
+    return {
+        "time": time.monotonic(),
+        "cpu": cpu,
+        "switches": switches,
+        "rss": int(status["VmRSS"].split()[0]),
+        "peak": int(status["VmHWM"].split()[0]),
+        "threads": int(status["Threads"]),
+        "pss": pss,
+    }
+
+
+def size(path):
+    return path.stat().st_size if path.exists() else 0
+
+
+def command(binary, run, name, *extra):
+    result = subprocess.run(
+        [binary, name, "--database", run["database"], *extra],
+        env=run["environment"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        start_new_session=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"keymeter {name} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def stored_counts(binary, run):
+    result = subprocess.run(
+        [binary, "stats", "--days", "2", "--database", run["database"]],
+        env=run["environment"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    totals = [0, 0, 0, 0]
+    for line in result.stdout.splitlines()[1:]:
+        _, keys, clicks, scroll, motion = line.split()
+        for position, value in enumerate((motion, keys, clicks, scroll)):
+            totals[position] += int(value)
+    return totals
+
+
+def reported(log, word):
+    # The monitor reports cumulative totals, so the last report wins.
+    total = 0
+    for line in log.read_text().splitlines():
+        parts = line.split()
+        if word in parts:
+            total = int(parts[parts.index(word) + 1])
+    return total
+
+
+def wait_until_quiet(pid):
+    started = time.monotonic()
+    quiet = 0
+    previous = cpu_and_switches(pid)[0]
+    while quiet < 4:
+        if time.monotonic() - started > 60:
+            raise RuntimeError("the monitor did not finish reading input within 60 s")
+        time.sleep(0.5)
+        current = cpu_and_switches(pid)[0]
+        quiet = quiet + 1 if current - previous < 0.01 else 0
+        previous = current
+
+
+def first_line(arguments):
+    result = subprocess.run(arguments, capture_output=True, text=True, check=False)
+    lines = (result.stdout or result.stderr).strip().splitlines()
+    return lines[0] if lines else "unknown"
+
+
+def environment_report():
+    model = next(
+        (
+            line.split(":", 1)[1].strip()
+            for line in Path("/proc/cpuinfo").read_text().splitlines()
+            if line.startswith("model name")
+        ),
+        "unknown",
+    )
+    if shutil.which("dpkg-query"):
+        server = first_line(["dpkg-query", "-W", "-f", "${Version}", "xvfb"])
+    else:
+        server = first_line(["Xvfb", "-version"])
+    return {
+        "cpu": model,
+        "threads": os.cpu_count(),
+        "kernel": platform.release(),
+        "xvfb": server,
+        "rustc": first_line(["rustc", "--version"]),
+        "profile": "release",
+        "load_before": [round(value, 2) for value in os.getloadavg()],
+    }
+
+
+def build():
+    subprocess.run(
+        ["cargo", "build", "--release", "--quiet", "-p", "keymeter-collector"],
+        cwd=ROOT,
+        check=True,
+    )
+    metadata = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return str(Path(json.loads(metadata.stdout)["target_directory"]) / "release" / "keymeter")
+
+
+def measure(binary, directory, children, injectors, inherited):
+    report = environment_report()
+    runs = {}
+    for name in SCENARIOS:
+        home = directory / name
+        home.mkdir(mode=0o700)
+        _, display = start_server(children, inherited)
+        environment = dict(os.environ)
+        environment.pop("WAYLAND_DISPLAY", None)
+        environment.update(
+            DISPLAY=display, XDG_SESSION_TYPE="x11", XDG_RUNTIME_DIR=str(home)
+        )
+        run = {
+            "display": display,
+            "environment": environment,
+            "database": str(home / "statistics.sqlite3"),
+            "log": home / "monitor.log",
+        }
+        with run["log"].open("wb") as log:
+            run["monitor"] = spawn(
+                children,
+                [binary, "monitor", "--database", run["database"]],
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+            )
+        deadline = time.monotonic() + 10
+        while b"monitoring started" not in run["log"].read_bytes():
+            if run["monitor"].poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(f"the {name} monitor did not start")
+            time.sleep(0.02)
+        runs[name] = run
+    command(binary, runs["paused"], "pause")
+
+    window_start = time.monotonic() + WARMUP
+    window_end = window_start + WINDOW
+    context = multiprocessing.get_context("fork")
+    for name in ("steady", "burst"):
+        receiver, sender = context.Pipe(duplex=False)
+        process = context.Process(
+            target=inject,
+            args=(runs[name]["display"], name, window_start, window_end, sender),
+        )
+        process.start()
+        sender.close()
+        injectors.append(process)
+        runs[name]["pipe"] = receiver
+
+    time.sleep(max(0.0, window_start - time.monotonic()))
+    for run in runs.values():
+        run["before"] = sample(run["monitor"].pid)
+    time.sleep(max(0.0, window_end - time.monotonic()))
+    for run in runs.values():
+        run["after"] = sample(run["monitor"].pid)
+    report["load_after"] = [round(value, 2) for value in os.getloadavg()]
+
+    for run in runs.values():
+        run["injected"], run["rate"] = [0, 0, 0, 0], 0.0
+        if "pipe" in run:
+            if not run["pipe"].poll(60):
+                raise RuntimeError("an input generator did not finish")
+            result = run["pipe"].recv()
+            run["injected"], run["rate"] = result["counts"], result["rate"]
+
+    results, failures = {}, []
+    for name, run in runs.items():
+        wait_until_quiet(run["monitor"].pid)
+        database = Path(run["database"])
+        wal = Path(run["database"] + "-wal")
+        before_stop = (size(database), size(wal))
+        command(binary, run, "stop")
+        if run["monitor"].wait(timeout=10) != 0:
+            raise RuntimeError(f"the {name} monitor exited with an error")
+        counted = stored_counts(binary, run)
+        dropped = reported(run["log"], "dropped")
+        rejected = reported(run["log"], "rejected")
+        before, after = run["before"], run["after"]
+        elapsed = after["time"] - before["time"]
+        results[name] = {
+            "cpu_percent": 100 * (after["cpu"] - before["cpu"]) / elapsed,
+            "switches_per_s": (after["switches"] - before["switches"]) / elapsed,
+            "rss_start_kib": before["rss"],
+            "rss_end_kib": after["rss"],
+            "peak_rss_kib": after["peak"],
+            "pss_kib": after["pss"],
+            "threads": after["threads"],
+            "db_bytes": before_stop[0],
+            "wal_bytes": before_stop[1],
+            "db_after_stop_bytes": size(database) + size(wal),
+            "events_per_s": run["rate"],
+            "injected": dict(zip(KINDS, run["injected"])),
+            "counted": dict(zip(("motion_units", *KINDS[1:]), counted)),
+            "dropped": dropped,
+            "rejected": rejected,
+        }
+        # Every injected motion event is exactly five distance units.
+        missing = [want - got for want, got in zip(run["injected"][1:], counted[1:])]
+        missing.append(run["injected"][0] - counted[0] / 5)
+        results[name]["unexplained_events"] = sum(missing) - dropped - rejected
+        if min(missing) < 0 or results[name]["unexplained_events"] != 0:
+            failures.append(name)
+    return report, results, failures
+
+
+def show(report, results):
+    for key, value in report.items():
+        print(f"{key}: {value}")
+    for name, result in results.items():
+        print(f"\n[{name}]")
+        for key, value in result.items():
+            print(f"  {key}: {round(value, 3) if isinstance(value, float) else value}")
+    print("\njson: " + json.dumps({"environment": report, "results": results}))
+
+
+def main():
+    if len(sys.argv) != 1:
+        print("usage: scripts/measure-collector (takes no arguments)", file=sys.stderr)
+        return 2
+    # Only displays reported by our own Xvfb servers are ever used.
+    inherited = os.environ.pop("DISPLAY", "")
+    for program in ("Xvfb", "cargo"):
+        if shutil.which(program) is None:
+            print(f"measure-collector: {program} is required", file=sys.stderr)
+            return 2
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, interrupt)
+    children, injectors, directory = [], [], None
+    try:
+        binary = build()
+        directory = Path(tempfile.mkdtemp(prefix="keymeter-measure-"))
+        report, results, failures = measure(binary, directory, children, injectors, inherited)
+        show(report, results)
+        if failures:
+            print(
+                "possible bug: counts do not match the reported drops in: "
+                + ", ".join(failures),
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+    except Interrupted as stopped:
+        print("measure-collector: interrupted", file=sys.stderr)
+        return 128 + stopped.args[0]
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"measure-collector: {error}", file=sys.stderr)
+        return 2
+    finally:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, signal.SIG_IGN)
+        for process in injectors:
+            process.terminate()
+            process.join(5)
+            if process.is_alive():
+                process.kill()
+                process.join()
+        # Newest first, so each monitor exits before its server.
+        for child in reversed(children):
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

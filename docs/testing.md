@@ -19,10 +19,55 @@ Production behavior must never precede its test. Add bug regression tests first.
 - Future shared platform contract tests feed deterministic normalized fixtures through each adapter. Native OS tests must be separately marked/opt-in and run on Linux X11 or Windows with an appropriate session. No physical input for ordinary tests; do not pretend synthetic fixtures validate actual OS capture. For any Wayland path approved by a future ADR, run opt-in native tests in real sessions for each supported compositor and validate its documented metrics and limitations.
 - Phase 2 will use Vitest and React Testing Library, plus desktop IPC integration tests.
 
-Use descriptive snake_case test names, such as `failed_flush_keeps_pending_counts_for_retry`. There is no arbitrary percentage coverage gate; cover supported rules, failure boundaries, and regressions. The X11 end-to-end test is opt-in because it injects input: start an isolated server (`Xvfb :97`), then run `KEYMETER_TEST_DISPLAY=:97 cargo test -p keymeter-collector --test x11 -- --ignored` (needs `xdotool`). Never point it at your desktop display.
+Use descriptive snake_case test names, such as `failed_flush_keeps_pending_counts_for_retry`. There is no arbitrary percentage coverage gate; cover supported rules, failure boundaries, and regressions. The X11 end-to-end tests are opt-in because they inject input. With `Xvfb`, `xdotool` and `xinput` installed, run:
+
+```sh
+cargo test -p keymeter-collector --test x11 -- --ignored
+```
+
+Each test starts its own isolated Xvfb with TCP disabled and terminates it when the test ends; tests may run concurrently. A test runner killed with SIGKILL leaves its servers running. Never direct input at a desktop display. The adapter queue test exercises overflow with capacity one; the monitor unit test separately verifies its aggregate report. Xvfb and XTEST do not establish physical device behavior, absolute-device exclusion, or smooth-scroll valuator behavior. Real desktop and distribution validation remains necessary. The held-key and two-master tests show that one hold counts once while server auto-repeat is active and that XTEST input on each master pair, including a pair created after capture starts, counts once; server auto-repeat produces no XI2 raw events on Xvfb, so they do not exercise the raw repeat flag, the relative-device cache reset on hierarchy changes, or physical multi-device hardware.
+
+The monitor recovery test injects one repository failure, retries through the periodic monitor path, and reopens a temporary SQLite database. Fixed timestamps exercise UTC boundaries and out-of-order input. Other tests hold a real SQLite write lock to block a periodic flush, save events on both sides of UTC midnight, and set `TZ` on child processes only. The opt-in Xvfb tests also SIGSTOP and SIGCONT the monitor and server, SIGKILL the monitor after a periodic flush and start it again, and block the final save during `stop`. A simulated time gap or stopped process does not emulate physical suspend, an X server reconnect, or OS scheduling; these remain separate platform validation work. The Xvfb lifecycle test exercises control commands, restart persistence, and single instance with isolated runtime and database directories. Lock tests cover distinct database names, an occupied lock without a verifiable owner, and a legacy publication interrupted while shortening a record.
 
 ## Commands
 
 Run `cargo test --workspace`; focus with `cargo test -p keymeter-collector <test_name>` or `cargo test -p keymeter-collector --test sqlite`. Formatting, Clippy, and release commands are listed in [README](../README.md). Linux results do not establish Windows build or native behavior correctness. Windows CI and Xubuntu X11 integration are required before those adapters ship.
 
 The [GitHub Actions workflow](../.github/workflows/tests.yml) runs formatting, Clippy, tests, and a release build on Linux for every pull request and push to `main`. The same workflow runs Clippy and tests on Windows. Native X11 integration remains opt-in.
+
+## Resource measurements
+
+With `Xvfb`, Cargo, Python 3, `libX11` and `libXtst` installed, run:
+
+```sh
+scripts/measure-collector
+```
+
+The script builds the release collector and runs four scenarios at the same time for about 40 seconds. Each scenario has its own Xvfb with TCP disabled, temporary runtime directory, database and `monitor` process. It injects XTEST input only into those servers and prints counts only. After a 3 s warm-up, CPU time and voluntary context switches are summed over all threads for a 30 s window. Totals are read after `keymeter stop`. The script exits with status 1 when key, click, scroll or motion counts differ from the injected ones by anything other than the reported dropped and rejected events.
+
+The steady mix is 60% relative motion, 20% keys, 10% clicks and 10% scroll steps, paced one event at a time. A key or button event is one press and release. The burst scenario sends the same mix as fast as the Python generator and Xvfb accept it, so its rate is not the collector's maximum.
+
+Measured on 2026-12-29. Each value is the median of three runs, followed by minimum and maximum when they matter.
+
+| Measure | Idle | Paused, no input | Steady | Burst |
+| --- | --- | --- | --- | --- |
+| Injected events/s | 0 | 0 | 1000 | 216,315 (168,605–216,918) |
+| CPU, % of one core | 0.025 (0.025–0.028) | 0.025 (0.024–0.028) | 3.30 (3.27–4.15) | 174 (155–174) |
+| Voluntary context switches/s | 10.0 | 10.0 | 2000 (1996–2039) | 3982 (3948–6540) |
+| RSS at window start, KiB | 5236 | 5216 | 5288 | 5392 (5328–5584) |
+| RSS at window end and peak (`VmHWM`), KiB | 5236 | 5216 | 5360 (5316–5400) | 5524 (5456–5628) |
+| PSS at window end, KiB | 1105 | 1103 | 1160 | 1306 (1299–1406) |
+| Threads | 2 | 2 | 2 | 2 |
+| Database + WAL before stop, bytes | 12,288 + 0 | 12,288 + 0 | 12,288 + 32,992 | 12,288 + 32,992 |
+| Database after stop, bytes | 12,288 | 12,288 | 12,288 | 12,288 |
+| Dropped / rejected events | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+Counted totals matched injected totals in every run: about 33,000 events per steady run and 5.7 to 7.1 million per burst run.
+
+Environment: AMD Ryzen 7 5800H (16 threads), Linux 7.0.0-56-generic, Xvfb 2:21.1.22-1ubuntu1.3, rustc 1.99.1, Cargo release profile. The machine was not dedicated: an Android emulator and desktop applications stayed open. The 1-minute load average was about 3.5 before each run and 4.3, 4.3 and 5.7 after it. Flutter tests from another project overlapped the third run, which gives the highest steady CPU and the lowest burst rate. The 5- and 15-minute averages were still 9 to 13 from earlier work.
+
+One later run at a load average of 9 to 12 gave 5.1% CPU in the steady scenario and exact counts.
+
+A trial run of an earlier version of the script, with a load average of 15 to 20, reported 2383 dropped events out of about 4.9 million in the burst scenario. The missing counts added up to the reported drops. The 4096-event queue can therefore overflow on a busy machine. It can also overflow while a flush waits up to the 2 s SQLite busy timeout on a locked database.
+
+Limits: Xvfb is a virtual server and XTEST input is synthetic, so these numbers do not describe a real desktop session, physical devices, their event rates or smooth scrolling. The paused scenario receives no input, so it does not measure the cost of discarding events while paused. A 30 s window does not show long-term memory or database growth, and CPU time is not power use. Xvfb and generator CPU are not included.
