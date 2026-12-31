@@ -1,16 +1,15 @@
 use std::{
-    fs::{self, File, Metadata, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Read},
-    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     thread,
     time::Duration,
 };
 
-use rustix::{
-    fs::{FlockOperation, flock},
-    process::{Pid, Signal, kill_process},
-};
+#[cfg(target_os = "linux")]
+use crate::platform::linux::instance as native;
+#[cfg(windows)]
+use crate::platform::windows::instance as native;
 
 const ALREADY_RUNNING: &str = "another monitor is already running";
 const DATABASE_IN_USE: &str = "another monitor is using this database";
@@ -83,22 +82,15 @@ fn named(path: &Path, error: io::Error) -> io::Error {
 }
 
 fn open_lock(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    native::make_private(&mut options)
         .open(path)
         .map_err(|error| named(path, error))
 }
 
-fn same_file(first: &Metadata, second: &Metadata) -> bool {
-    (first.dev(), first.ino()) == (second.dev(), second.ino())
-}
-
-fn refuse_database(lock: &Metadata, database: &Metadata) -> io::Result<()> {
-    if same_file(lock, database) {
+fn refuse_database(lock: &native::FileId, database: &native::FileId) -> io::Result<()> {
+    if lock == database {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the database cannot also be a lock file",
@@ -121,14 +113,14 @@ pub struct InstanceLock {
 impl InstanceLock {
     pub fn acquire(control: &Path, database: &Path) -> io::Result<Self> {
         let beside = database_lock(database)?;
-        let database = fs::metadata(database)?;
+        let database = native::identity_at(database)?;
         let control_file = open_lock(control)?;
-        let control_metadata = control_file.metadata()?;
-        refuse_database(&control_metadata, &database)?;
-        let shared = match fs::metadata(&beside) {
-            Ok(metadata) => {
-                refuse_database(&metadata, &database)?;
-                same_file(&metadata, &control_metadata)
+        let control_id = native::identity(&control_file)?;
+        refuse_database(&control_id, &database)?;
+        let shared = match native::identity_at(&beside) {
+            Ok(id) => {
+                refuse_database(&id, &database)?;
+                id == control_id
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(named(&beside, error)),
@@ -159,8 +151,7 @@ impl InstanceLock {
 
     fn hold(&mut self, file: File, refusal: &str) -> io::Result<()> {
         let mut attempts = 0;
-        while let Err(error) = flock(&file, FlockOperation::NonBlockingLockExclusive) {
-            let error = io::Error::from(error);
+        while let Err(error) = native::lock_exclusive(&file) {
             if error.kind() != io::ErrorKind::WouldBlock {
                 return Err(error);
             }
@@ -179,10 +170,7 @@ impl InstanceLock {
         let record = Status { pid, state }.record();
         let mut result = Ok(());
         for file in &self.files {
-            let written = file
-                .write_all_at(record.as_bytes(), 0)
-                .and_then(|()| file.set_len(record.len() as u64));
-            result = result.and(written);
+            result = result.and(native::overwrite(file, record.as_bytes()));
         }
         result
     }
@@ -235,34 +223,23 @@ fn interrupted_record(contents: &[u8]) -> bool {
     })
 }
 
-fn has_open(pid: u32, file: &Metadata) -> bool {
-    fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|descriptors| {
-        descriptors.flatten().any(|descriptor| {
-            fs::metadata(descriptor.path()).is_ok_and(|open| same_file(&open, file))
-        })
-    })
-}
-
 pub fn inspect(path: &Path) -> io::Result<Option<Status>> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(named(path, error)),
     };
-    match flock(&file, FlockOperation::NonBlockingLockShared).map_err(io::Error::from) {
+    match native::lock_shared(&file) {
         Ok(()) => Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-            let metadata = file.metadata()?;
-            parse(&contents(&file)?)
-                .filter(|status| has_open(status.pid, &metadata))
-                .map(Some)
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "monitor lock is occupied without a verifiable state",
-                    )
-                })
-        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => parse(&contents(&file)?)
+            .filter(|status| native::may_hold(status.pid, &file))
+            .map(Some)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "monitor lock is occupied without a verifiable state",
+                )
+            }),
         Err(error) => Err(error),
     }
 }
@@ -273,23 +250,12 @@ pub fn stopped_cleanly(path: &Path, pid: u32) -> io::Result<bool> {
 }
 
 pub fn send(status: Status, request: Request) -> io::Result<()> {
-    let pid = i32::try_from(status.pid)
-        .ok()
-        .and_then(Pid::from_raw)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid monitor pid"))?;
-    let signal = match request {
-        Request::Stop => Signal::TERM,
-        Request::Pause => Signal::USR1,
-        Request::Resume => Signal::USR2,
-    };
-    Ok(kill_process(pid, signal)?)
+    native::send(status.pid, request)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     fn database_in(directory: &Path) -> PathBuf {
@@ -389,6 +355,7 @@ mod tests {
         assert!(InstanceLock::acquire(&directory.path().join("second.lock"), &other).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn one_file_named_by_both_lock_paths_is_taken_once() {
         let directory = tempfile::tempdir().unwrap();
@@ -423,8 +390,11 @@ mod tests {
         assert!(stopped_cleanly(&beside, std::process::id()).unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn lock_files_are_private_and_left_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+
         let directory = tempfile::tempdir().unwrap();
         let database = database_in(directory.path());
         let control = directory.path().join("keymeter.lock");
@@ -436,17 +406,29 @@ mod tests {
     }
 
     #[test]
-    fn links_and_relative_paths_to_a_database_share_its_lock() {
+    fn relative_path_to_a_database_shares_its_lock() {
         let directory = tempfile::tempdir_in(".").unwrap();
+        let database = database_in(directory.path());
+        let relative = Path::new(directory.path().file_name().unwrap()).join("statistics.sqlite3");
+        assert!(relative.is_relative());
+        assert_eq!(
+            database_lock(&relative).unwrap(),
+            database_lock(&database).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_to_a_database_shares_its_lock() {
+        let directory = tempfile::tempdir().unwrap();
         let database = database_in(directory.path());
         let elsewhere = tempfile::tempdir().unwrap();
         let link = elsewhere.path().join("link.sqlite3");
-        std::os::unix::fs::symlink(fs::canonicalize(&database).unwrap(), &link).unwrap();
-        let relative = Path::new(directory.path().file_name().unwrap()).join("statistics.sqlite3");
-        let expected = database_lock(&database).unwrap();
-        assert!(relative.is_relative());
-        assert_eq!(database_lock(&link).unwrap(), expected);
-        assert_eq!(database_lock(&relative).unwrap(), expected);
+        std::os::unix::fs::symlink(&database, &link).unwrap();
+        assert_eq!(
+            database_lock(&link).unwrap(),
+            database_lock(&database).unwrap()
+        );
     }
 
     #[test]
@@ -512,6 +494,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn huge_file_in_a_lock_path_is_refused_without_being_read_whole() {
         let directory = tempfile::tempdir().unwrap();
@@ -523,6 +506,7 @@ mod tests {
         assert_eq!(fs::metadata(&beside).unwrap().len(), 1 << 40);
     }
 
+    #[cfg(unix)]
     #[test]
     fn link_to_a_foreign_file_is_refused_and_the_file_is_untouched() {
         let directory = tempfile::tempdir().unwrap();
@@ -561,7 +545,7 @@ mod tests {
         for content in ["", "1 stopped\n", "1 running\n"] {
             fs::write(&path, content).unwrap();
             let holder = File::open(&path).unwrap();
-            flock(&holder, FlockOperation::NonBlockingLockExclusive).unwrap();
+            native::lock_exclusive(&holder).unwrap();
             assert!(inspect(&path).is_err(), "{content:?}");
         }
     }

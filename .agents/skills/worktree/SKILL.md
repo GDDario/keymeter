@@ -45,6 +45,14 @@ cargo run -p keymeter-collector -- status --database "$run_dir/statistics.sqlite
 
 Use the same environment and database for start, status, pause, resume, stop, and stats. The [Linux service](../../../apps/collector/src/service.rs) puts the control lock at `$XDG_RUNTIME_DIR/keymeter.lock` when the variable is set and beside the chosen database with a `.lock` extension when it is unset. `monitor` always holds the lock beside the database too. An explicit `--database` alone still uses the shared lock when the normal `XDG_RUNTIME_DIR` is set. Stop an isolated monitor before cleaning up its directory.
 
+On Windows, use a dedicated `LOCALAPPDATA` in place of `XDG_RUNTIME_DIR`, and look for running monitors with `Get-Process keymeter`. There is no isolated server: every monitor in the session counts the same input, so do not start a second one while the user's monitor is running.
+
+```powershell
+$runDir = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+$env:LOCALAPPDATA = (New-Item -ItemType Directory $runDir).FullName
+cargo run -p keymeter-collector -- status --database "$runDir\statistics.sqlite3"
+```
+
 ## Remove
 
 1. Match the exact branch (`refs/heads/<branch>`) or the current directory to a registered linked worktree, and use its registered path. Never match by directory name: `feature/a` and `feature-a` share one. At the base repository with no name, list the worktrees and ask which one to remove. Keep the base repository and limit removal to the requested worktrees.

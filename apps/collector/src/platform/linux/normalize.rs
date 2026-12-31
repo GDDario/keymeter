@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 
-use crate::domain::ActivityEvent;
 #[cfg(test)]
 use crate::domain::{Counts, DailyStatistics};
+use crate::{domain::ActivityEvent, platform::distance::Distance};
 
 #[derive(Clone, Copy)]
 pub enum RawInput {
@@ -13,7 +13,7 @@ pub enum RawInput {
 
 #[derive(Default)]
 pub struct Normalizer {
-    fraction: f64,
+    distance: Distance,
 }
 
 impl Normalizer {
@@ -27,15 +27,10 @@ impl Normalizer {
             RawInput::Key { repeat: true } | RawInput::Button { button: 0 } => None,
             RawInput::Button { button: 4..=7 } => Some(ActivityEvent::Scroll { occurred_at }),
             RawInput::Button { .. } => Some(ActivityEvent::Click { occurred_at }),
-            RawInput::Motion { dx, dy } => {
-                let distance = self.fraction + dx.hypot(dy);
-                if !distance.is_finite() {
-                    return None;
-                }
-                self.fraction = distance.fract();
-                let units = distance.trunc() as u64;
-                (units > 0).then_some(ActivityEvent::Motion { occurred_at, units })
-            }
+            RawInput::Motion { dx, dy } => self
+                .distance
+                .advance(dx, dy)
+                .map(|units| ActivityEvent::Motion { occurred_at, units }),
         }
     }
 }

@@ -4,6 +4,11 @@ use std::process::{Command, Output};
 
 use tempfile::tempdir;
 
+#[cfg(windows)]
+const USER_DIRECTORY: &str = "LOCALAPPDATA";
+#[cfg(not(windows))]
+const USER_DIRECTORY: &str = "XDG_RUNTIME_DIR";
+
 fn collector() -> Command {
     Command::new(env!("CARGO_BIN_EXE_keymeter"))
 }
@@ -211,13 +216,13 @@ fn days_and_totals_do_not_depend_on_the_time_zone() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn controls_report_a_stopped_monitor() {
     let directory = tempdir().unwrap();
     let control = |command: &str| {
         collector()
-            .env("XDG_RUNTIME_DIR", directory.path())
+            .env(USER_DIRECTORY, directory.path())
             .arg(command)
             .output()
             .unwrap()
@@ -229,15 +234,16 @@ fn controls_report_a_stopped_monitor() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("not running"));
     }
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn controls_without_a_runtime_directory_leave_a_missing_database_alone() {
     let directory = tempdir().unwrap();
     let control = |command: &str| {
         collector()
-            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove(USER_DIRECTORY)
             .args([command, "--database"])
             .arg(directory.path().join("missing/statistics.sqlite3"))
             .output()

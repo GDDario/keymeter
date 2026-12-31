@@ -1,6 +1,6 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod service;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 #[path = "unsupported.rs"]
 mod service;
 
@@ -15,7 +15,7 @@ use keymeter_collector::{
 
 const USAGE: &str = "Usage: keymeter <command> [--database <PATH>]
 
-  start    Count keyboard and mouse activity in the background (Linux X11)
+  start    Count keyboard and mouse activity in the background (Linux X11 or Windows)
   stop     Save the counts and stop
   pause    Stop counting without exiting
   resume   Count again
@@ -62,7 +62,7 @@ fn counts(
         .map_or_else(Counts::default, DailyStatistics::counts))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn summary(
     collector: &Collector<SqliteRepository>,
     day: NaiveDate,

@@ -1,11 +1,17 @@
+#[cfg(target_os = "linux")]
+#[path = "host/linux.rs"]
+mod host;
+#[cfg(windows)]
+#[path = "host/windows.rs"]
+mod host;
+
 use std::{
     error::Error,
     fs::{self, OpenOptions},
     io::{Read, Seek, SeekFrom},
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, atomic::Ordering},
+    sync::atomic::Ordering,
     thread,
     time::{Duration, Instant},
 };
@@ -15,50 +21,30 @@ use keymeter_collector::{
     application::Collector,
     infrastructure::{
         instance::{self, InstanceLock, Request, State, Status},
-        monitor::{Controls, Notice, PAUSE_REQUEST, RESUME_REQUEST, queue, run},
+        monitor::{Controls, Notice, queue, run},
         sqlite::SqliteRepository,
     },
-    platform::linux::x11::{X11Capture, ensure_supported_session},
-};
-use signal_hook::{
-    consts::{SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2},
-    flag::{register, register_usize},
 };
 
 const POLL: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn lock_path(database: &Path) -> std::io::Result<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(
-        || instance::database_lock(database),
-        |directory| Ok(PathBuf::from(directory).join("keymeter.lock")),
-    )
-}
-
-fn ensure_session() -> std::io::Result<()> {
-    let variable = |name| std::env::var(name).ok();
-    ensure_supported_session(
-        variable("XDG_SESSION_TYPE").as_deref(),
-        variable("WAYLAND_DISPLAY").as_deref(),
-        variable("DISPLAY").as_deref(),
-    )
+    host::user_lock().map_or_else(|| instance::database_lock(database), Ok)
 }
 
 pub fn monitor(database: &Path) -> Result<(), Box<dyn Error>> {
-    ensure_session()?;
+    host::ensure_session()?;
     let controls = Controls::default();
-    for signal in [SIGHUP, SIGINT, SIGTERM] {
-        register(signal, Arc::clone(&controls.stop))?;
-    }
-    register_usize(SIGUSR1, Arc::clone(&controls.request), PAUSE_REQUEST)?;
-    register_usize(SIGUSR2, Arc::clone(&controls.request), RESUME_REQUEST)?;
+    host::listen(&controls)?;
     let repository = SqliteRepository::open(database)?;
-    let mut lock = InstanceLock::acquire(&lock_path(database)?, database)?;
+    let lock = lock_path(database)?;
+    host::prepare_lock_directory(&lock)?;
+    let mut lock = InstanceLock::acquire(&lock, database)?;
     let mut collector = Collector::new(repository);
     let (sink, events) = queue(4096);
     let dropped = sink.dropped();
-    let capture = X11Capture::connect().map_err(|error| error.to_string())?;
-    let capture = thread::spawn(move || capture.run(sink));
+    let capture = host::start_capture(sink)?;
     lock.publish(State::Running)?;
     eprintln!("monitoring started, pid {}", std::process::id());
     run(
@@ -91,27 +77,23 @@ pub fn monitor(database: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 pub fn start(database: &Path) -> Result<(), Box<dyn Error>> {
-    ensure_session()?;
+    host::ensure_session()?;
     let lock = lock_path(database)?;
     if let Some(status) = instance::inspect(&lock)? {
         return Err(format!("already running, pid {}", status.pid).into());
     }
     drop(SqliteRepository::open(database)?);
     let log_path = database.with_file_name("monitor.log");
-    let log = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(&log_path)?;
+    let log = host::make_private(OpenOptions::new().append(true).create(true)).open(&log_path)?;
     let log_start = log.metadata()?.len();
-    let mut child = Command::new(std::env::current_exe()?)
+    let mut monitor = Command::new(std::env::current_exe()?);
+    monitor
         .args(["monitor", "--database"])
         .arg(database)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log)
-        .process_group(0)
-        .spawn()?;
+        .stderr(log);
+    let mut child = host::detach(&mut monitor)?.spawn()?;
     let deadline = Instant::now() + TIMEOUT;
     while Instant::now() < deadline {
         if child.try_wait()?.is_some() {

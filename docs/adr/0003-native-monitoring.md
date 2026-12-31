@@ -1,6 +1,6 @@
 # 0003: Native OS monitoring
 
-Status: Accepted; Linux X11 implemented, Windows deferred.
+Status: Accepted; Linux X11 and Windows implemented.
 
 ## Context
 
@@ -29,3 +29,20 @@ The adapter uses `x11rb` (no unsafe code in this repository) and selects XI 2.1+
 - Injected input (XTEST, for example automation or remote desktop) is counted. Absolute XTEST pointer moves can inflate distance.
 
 Losing the X connection flushes accepted events and exits with an error.
+
+## Windows capture semantics
+
+The adapter uses Raw Input, registered for keyboards and mice with `RIDEV_INPUTSINK`. Microsoft [recommends it over low-level hooks](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc) for monitoring. Raw Input receives copies, so a slow monitor cannot delay the user's input, and Windows does not silently remove it after a timeout as it does with hooks. It also reports [relative motion that ignores the pointer speed setting](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawmouse), like the unaccelerated deltas used on X11.
+
+- Keypresses: each key press, including modifiers. Raw Input does not mark auto-repeat, so a press equal to the last one on the same keyboard, with no release in between, is a repeat and is not counted. For this the adapter holds one scan code per keyboard in memory, for at most 16 keyboards, until that key is released or another is pressed. It is never logged, stored, or translated. The virtual key is only compared with `0xFF`, which marks codes without a key of their own, such as the extra ones sent for Print Screen and Pause.
+- Clicks: each press of any of the five mouse buttons.
+- Scroll steps: each accumulated `WHEEL_DELTA` (120) on the vertical or horizontal wheel. High-resolution movement adds up, and movement in the opposite direction subtracts from an incomplete step.
+- Pointer distance: Euclidean length of relative X/Y deltas, with fractions carried over. Absolute devices (tablets, touchscreens, Remote Desktop, and some virtual machine pointers) are not measured.
+- Injected input (`SendInput`, for example automation) is counted.
+- A report that cannot be read counts as one dropped event.
+
+A key released while Windows withholds input, such as on the lock screen, can hide the next press of that same key if no other key comes first.
+
+Permissions review: the monitor needs no elevation, service, driver, or installer, and asks for no user consent, because Windows does not gate Raw Input for desktop applications. It sees only the session it runs in. Windows may withhold input typed into elevated windows from an unelevated monitor; this is not validated. The database, log, and lock files inherit the permissions of their directory.
+
+Unsafe code is limited to `platform/windows/`, which calls the Win32 API through `windows-sys`. Each block states its safety invariant, and handles are owned by `OwnedHandle` where Windows allows closing them.
