@@ -25,15 +25,29 @@ Use descriptive snake_case test names, such as `failed_flush_keeps_pending_count
 cargo test -p keymeter-collector --test x11 -- --ignored
 ```
 
-Each test starts its own isolated Xvfb with TCP disabled and terminates it when the test ends; tests may run concurrently. A test runner killed with SIGKILL leaves its servers running. Never direct input at a desktop display. The adapter queue test exercises overflow with capacity one; the monitor unit test separately verifies its aggregate report. Xvfb and XTEST do not establish physical device behavior, absolute-device exclusion, or smooth-scroll valuator behavior. Real desktop and distribution validation remains necessary. The held-key and two-master tests show that one hold counts once while server auto-repeat is active and that XTEST input on each master pair, including a pair created after capture starts, counts once; server auto-repeat produces no XI2 raw events on Xvfb, so they do not exercise the raw repeat flag, the relative-device cache reset on hierarchy changes, or physical multi-device hardware.
+Each test starts its own isolated Xvfb with TCP disabled and terminates it when the test ends; tests may run concurrently. A test runner killed with SIGKILL leaves its servers running. Never direct X11 test input at a desktop display. The adapter queue test exercises overflow with capacity one; the monitor unit test separately verifies its aggregate report. Xvfb and XTEST do not establish physical device behavior, absolute-device exclusion, or smooth-scroll valuator behavior. Real desktop and distribution validation remains necessary. The held-key and two-master tests show that one hold counts once while server auto-repeat is active and that XTEST input on each master pair, including a pair created after capture starts, counts once; server auto-repeat produces no XI2 raw events on Xvfb, so they do not exercise the raw repeat flag, the relative-device cache reset on hierarchy changes, or physical multi-device hardware.
 
 The monitor recovery test injects one repository failure, retries through the periodic monitor path, and reopens a temporary SQLite database. Fixed timestamps exercise UTC boundaries and out-of-order input. Other tests hold a real SQLite write lock to block a periodic flush, save events on both sides of UTC midnight, and set `TZ` on child processes only. The opt-in Xvfb tests also SIGSTOP and SIGCONT the monitor and server, SIGKILL the monitor after a periodic flush and start it again, and block the final save during `stop`. A simulated time gap or stopped process does not emulate physical suspend, an X server reconnect, or OS scheduling; these remain separate platform validation work. The Xvfb lifecycle test exercises control commands, restart persistence, and single instance with isolated runtime and database directories. Lock tests cover distinct database names, an occupied lock without a verifiable owner, and a legacy publication interrupted while shortening a record.
 
+### Windows
+
+The native Windows tests are also opt-in. Windows has no equivalent of Xvfb, so they inject input into the current desktop:
+
+```sh
+cargo test -p keymeter-collector --test windows -- --ignored
+```
+
+They press only F23 and F24, click inside a window of their own, and undo each pointer movement and scroll step. They run one at a time with temporary databases and a private `LOCALAPPDATA`. Leave the keyboard and mouse alone for about 30 seconds: physical input is counted too and makes the totals differ. CI runs them on an isolated runner.
+
+They cover all four metrics, held keys, absolute moves, queue overflow, the command-line controls, a killed monitor, a blocked final save, both locks, Ctrl+Break, and the end-of-session messages. Injected input does not establish the behavior of physical devices, and a sent end-of-session message is not a real sign-out or shutdown.
+
+Validated on 2026-12-31 on Windows 11 Home Single Language build 26300 with rustc 1.101.0, MSVC 14.35, and Windows SDK 10.0.22000. A release monitor left idle for 45 seconds used no measurable CPU time, with a 9.6 MiB working set, 1.5 MiB of private memory, and 5 threads.
+
 ## Commands
 
-Run `cargo test --workspace`; focus with `cargo test -p keymeter-collector <test_name>` or `cargo test -p keymeter-collector --test sqlite`. Formatting, Clippy, and release commands are listed in [README](../README.md). Linux results do not establish Windows build or native behavior correctness. Windows CI and Xubuntu X11 integration are required before those adapters ship.
+Run `cargo test --workspace`; focus with `cargo test -p keymeter-collector <test_name>` or `cargo test -p keymeter-collector --test sqlite`. Formatting, Clippy, and release commands are listed in [README](../README.md). Linux results do not establish Windows build or native behavior correctness, and the reverse is also true.
 
-The [GitHub Actions workflow](../.github/workflows/tests.yml) runs formatting, Clippy, tests, and a release build on Linux for every pull request and push to `main`. The same workflow runs Clippy and tests on Windows. Native X11 integration remains opt-in.
+The [GitHub Actions workflow](../.github/workflows/tests.yml) runs formatting, Clippy, tests, and a release build on Linux for every pull request and push to `main`. The same workflow runs Clippy, tests, the native Windows tests, and a release build on Windows. Native X11 integration remains opt-in.
 
 ## Resource measurements
 

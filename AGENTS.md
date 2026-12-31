@@ -2,7 +2,7 @@
 
 ## Scope and Stack
 
-KeyMeter is an offline, privacy-focused keyboard and mouse activity meter. Native capture currently supports Linux X11. Windows and Linux Wayland are planned targets, with Wayland support subject to the Phase 1 feasibility decision. Use stable Rust, edition 2024, and SQLite. Phase 1 is an independent collector. Do not initialize Tauri, React, TypeScript, Vite, or frontend dependencies until Phase 2 is explicitly authorized.
+KeyMeter is an offline, privacy-focused keyboard and mouse activity meter. Native capture currently supports Linux X11 and Windows. Linux Wayland is a planned target, subject to the Phase 1 feasibility decision. Use stable Rust, edition 2024, and SQLite. Phase 1 is an independent collector. Do not initialize Tauri, React, TypeScript, Vite, or frontend dependencies until Phase 2 is explicitly authorized.
 
 ## Organization and Architecture
 
@@ -18,7 +18,7 @@ Use rustfmt, snake_case modules/functions, PascalCase types, strong types, cohes
 
 ## Platform, Storage, and Privacy Rules
 
-Isolate Linux XInput2 and Windows APIs behind conditionally compiled platform adapters. Never assume global input access on Wayland or bypass OS restrictions. Native callbacks must not block; use bounded queues and explicit overflow reporting.
+Isolate Linux XInput2 and Windows Raw Input behind conditionally compiled platform adapters. Never assume global input access on Wayland or bypass OS restrictions. Native callbacks must not block; use bounded queues and explicit overflow reporting.
 
 Only the collector accesses SQLite. Use per-user storage, versioned transactional migrations, parameterized SQL, explicit batch transactions, and indexed queries. Never persist per-event records. Preserve pending aggregates on failed flushes. Define timestamp and durability semantics before changing them.
 
