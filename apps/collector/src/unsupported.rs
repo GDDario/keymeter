@@ -1,7 +1,7 @@
 use std::{error::Error, path::Path};
 
 fn unsupported() -> Result<(), Box<dyn Error>> {
-    Err("native monitoring is only implemented for Linux X11".into())
+    Err("native monitoring is only implemented for Linux X11 and Windows".into())
 }
 
 pub fn monitor(_database: &Path) -> Result<(), Box<dyn Error>> {

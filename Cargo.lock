@@ -207,6 +207,7 @@ dependencies = [
  "rustix",
  "signal-hook",
  "tempfile",
+ "windows-sys",
  "x11rb",
 ]
 
