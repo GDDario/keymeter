@@ -110,3 +110,48 @@ jobs:
           name: keymeter-windows
           path: target/release/keymeter.exe
           if-no-files-found: error
+
+  windows-installer:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    needs: [version, notices, windows]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: keymeter-windows
+          path: package-source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notices
+          path: package-source
+      - name: Build and test installer
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $download = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $download
+          if ((Get-FileHash $download -Algorithm SHA256).Hash -ine 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'Inno Setup download hash mismatch.' }
+          $inno = Join-Path $env:RUNNER_TEMP 'inno'
+          $process = Start-Process $download -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$inno`"") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Inno Setup installation failed: $($process.ExitCode)" }
+          Copy-Item LICENSE-MIT, LICENSE-APACHE package-source
+          $source = (Resolve-Path package-source).Path
+          $output = Join-Path $env:RUNNER_TEMP 'keymeter-packages'
+          New-Item -ItemType Directory -Force $output | Out-Null
+          $iscc = Join-Path $inno 'ISCC.exe'
+          foreach ($version in @('0.0.1', $env:APP_VERSION)) {
+            & $iscc "/DAppVersion=$version" "/DSourceDir=$source" "/O$output" packaging/windows/keymeter.iss
+            if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed for $version." }
+          }
+          & ./packaging/windows/test-installer.ps1 -OldSetup "$output/keymeter-0.0.1-windows-x86_64-setup.exe" -CurrentSetup "$output/keymeter-$env:APP_VERSION-windows-x86_64-setup.exe" -OldVersion '0.0.1' -CurrentVersion $env:APP_VERSION -ArtifactExe "$source/keymeter.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-windows
+          path: ${{ runner.temp }}/keymeter-packages/keymeter-${{ needs.version.outputs.version }}-windows-x86_64-setup.exe
+          if-no-files-found: error

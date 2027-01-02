@@ -55,6 +55,8 @@ The [GitHub Actions workflow](../.github/workflows/tests.yml) runs formatting, C
 
 The [Packages workflow](../.github/workflows/packages.yml) checks release builds and native tests on Windows and musl Linux, verifies static linking, and generates dependency notices for packaging changes and release tags.
 
+The Windows installer job runs on a disposable runner using its real per-user paths. It tests installation, capture, upgrade and removal, including blocked final saves and preserved statistics. Manual Windows 11 installer validation remains necessary.
+
 ## Resource measurements
 
 With `Xvfb`, Cargo, Python 3, `libX11` and `libXtst` installed, run:

@@ -4,7 +4,7 @@ Offline-first, privacy-focused keyboard and mouse activity statistics. Linux X11
 
 ## Current scope
 
-The Rust collector counts keyboard and mouse activity on Linux X11 and Windows and stores UTC daily totals in SQLite: keypresses, clicks, scroll steps, and pointer distance in device units. A command line starts it in the background, pauses, resumes, stops, and shows daily totals; one monitor runs per user. Installers for Windows, deb, rpm, and AppImage are planned. Hourly metrics, autostart, IPC, and Wayland feasibility are future work. No Tauri application or frontend dependencies are initialized.
+The Rust collector counts keyboard and mouse activity on Linux X11 and Windows and stores UTC daily totals in SQLite: keypresses, clicks, scroll steps, and pointer distance in device units. A command line starts it in the background, pauses, resumes, stops, and shows daily totals; one monitor runs per user. Installers for deb, rpm, and AppImage are planned. Hourly metrics, autostart, IPC, and Wayland feasibility are future work. No Tauri application or frontend dependencies are initialized.
 
 ## Repository
 
@@ -36,6 +36,10 @@ cargo build --release
 ```
 
 For reproducible Cargo operations add `--locked`; when all dependencies are cached, `--offline` also works. These gates are verified on Linux and Windows; native-session tests need their respective environments. Rust 1.85 is the declared edition baseline, not a claim that minimum-version builds were tested.
+
+## Install a package
+
+Windows packages will be on the [GitHub Releases page](https://github.com/GDDario/keymeter/releases) once the first version is published. Run the Windows setup for a per-user installation; the optional PATH task is selected by default. Run a newer setup to upgrade. Setup stops a running monitor, so run `keymeter start` afterwards to resume counting. Remove KeyMeter from Windows installed apps; its statistics remain in `%LOCALAPPDATA%\keymeter` and can be deleted manually.
 
 ## Monitor activity
 
