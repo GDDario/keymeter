@@ -4,7 +4,7 @@ Offline-first, privacy-focused keyboard and mouse activity statistics. Linux X11
 
 ## Current scope
 
-The Rust collector counts keyboard and mouse activity on Linux X11 and Windows and stores UTC daily totals in SQLite: keypresses, clicks, scroll steps, and pointer distance in device units. A command line starts it in the background, pauses, resumes, stops, and shows daily totals; one monitor runs per user. Installers for deb, rpm, and AppImage are planned. Hourly metrics, autostart, IPC, and Wayland feasibility are future work. No Tauri application or frontend dependencies are initialized.
+The Rust collector counts keyboard and mouse activity on Linux X11 and Windows and stores UTC daily totals in SQLite: keypresses, clicks, scroll steps, and pointer distance in device units. A command line starts it in the background, pauses, resumes, stops, and shows daily totals; one monitor runs per user. Hourly metrics, autostart, IPC, and Wayland feasibility are future work. No Tauri application or frontend dependencies are initialized.
 
 ## Repository
 
@@ -39,7 +39,14 @@ For reproducible Cargo operations add `--locked`; when all dependencies are cach
 
 ## Install a package
 
-Windows packages will be on the [GitHub Releases page](https://github.com/GDDario/keymeter/releases) once the first version is published. Run the Windows setup for a per-user installation; the optional PATH task is selected by default. Run a newer setup to upgrade. Setup stops a running monitor, so run `keymeter start` afterwards to resume counting. Remove KeyMeter from Windows installed apps; its statistics remain in `%LOCALAPPDATA%\keymeter` and can be deleted manually.
+Packages for x86_64 will be on the [GitHub Releases page](https://github.com/GDDario/keymeter/releases) once the first version is published. None of them starts the monitor or configures automatic startup: run `keymeter start` yourself, also after an upgrade. All of them keep your statistics when removed; the [data location](#run-the-synthetic-slice) is described below.
+
+- **Windows:** run `keymeter-<version>-windows-x86_64-setup.exe`. It installs for the current user without elevation and, unless you clear the option, adds `keymeter` to your PATH. Run a newer setup to upgrade, and remove KeyMeter in the Windows installed apps. Both stop a running monitor first and do not go on if its final save is not confirmed.
+- **Debian and Ubuntu:** `sudo apt install ./keymeter_<version>-1_amd64.deb`, also to upgrade. Remove with `sudo apt remove keymeter`.
+- **Fedora:** `sudo dnf install ./keymeter-<version>-1.x86_64.rpm`, also to upgrade. Remove with `sudo dnf remove keymeter`.
+- **AppImage:** `chmod +x KeyMeter-<version>-x86_64.AppImage`, then use it in place of `keymeter`, as in `./KeyMeter-<version>-x86_64.AppImage start`. It needs FUSE. Without it, add `--appimage-extract-and-run` before the command; this can leave extracted directories in `/tmp`. Replace the file to upgrade and delete it to remove.
+
+On Linux, run `keymeter stop` before upgrading or removing. Otherwise a running monitor goes on with the previous version until you stop it or sign out.
 
 ## Monitor activity
 

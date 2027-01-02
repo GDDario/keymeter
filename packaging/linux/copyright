@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: KeyMeter
+Source: https://github.com/GDDario/keymeter
+
+Files: *
+Copyright: 2026 The KeyMeter contributors
+License: MIT or Apache-2.0
+Comment: The license texts are in LICENSE-MIT and LICENSE-APACHE, and the
+ notices of the statically linked dependencies in THIRD-PARTY-NOTICES.txt, in
+ this directory.

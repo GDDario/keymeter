@@ -155,3 +155,94 @@ jobs:
           name: package-windows
           path: ${{ runner.temp }}/keymeter-packages/keymeter-${{ needs.version.outputs.version }}-windows-x86_64-setup.exe
           if-no-files-found: error
+
+  linux-packages:
+    name: Linux packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: [version, notices, linux]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: keymeter-linux
+          path: target/x86_64-unknown-linux-musl/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notices
+          path: target/notices
+      - run: cargo install --locked --version 3.8.0 cargo-deb
+      - run: cargo install --locked --version 0.21.1 cargo-generate-rpm
+      - shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          chmod 755 target/x86_64-unknown-linux-musl/release/keymeter
+          mkdir -p packages/current packages/old
+          cargo deb -p keymeter-collector --no-build --target x86_64-unknown-linux-musl --output "packages/current/keymeter_${VERSION}-1_amd64.deb"
+          cargo deb -p keymeter-collector --no-build --target x86_64-unknown-linux-musl --deb-version 0.0.1-1 --output packages/old/keymeter_0.0.1-1_amd64.deb
+          cargo generate-rpm -p apps/collector --target x86_64-unknown-linux-musl --auto-req no --output "packages/current/keymeter-${VERSION}-1.x86_64.rpm"
+          cargo generate-rpm -p apps/collector --target x86_64-unknown-linux-musl --auto-req no --set-metadata 'version = "0.0.1"' --output packages/old/keymeter-0.0.1-1.x86_64.rpm
+          bash packaging/linux/build-appimage target/x86_64-unknown-linux-musl/release/keymeter target/notices/THIRD-PARTY-NOTICES.txt "$VERSION" packages/current
+          bash packaging/linux/build-appimage target/x86_64-unknown-linux-musl/release/keymeter target/notices/THIRD-PARTY-NOTICES.txt 0.0.1 packages/old
+          for file in "packages/current/keymeter_${VERSION}-1_amd64.deb" "packages/current/keymeter-${VERSION}-1.x86_64.rpm" "packages/current/KeyMeter-${VERSION}-x86_64.AppImage" packages/old/keymeter_0.0.1-1_amd64.deb packages/old/keymeter-0.0.1-1.x86_64.rpm packages/old/KeyMeter-0.0.1-x86_64.AppImage; do
+            test -f "$file" || { echo "Missing package: $file" >&2; exit 1; }
+          done
+          test "$(find packages/current -maxdepth 1 -type f | wc -l)" -eq 3
+          test "$(find packages/old -maxdepth 1 -type f | wc -l)" -eq 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-linux
+          path: packages/current/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-packages-linux
+          path: packages/old/*
+          if-no-files-found: error
+
+  linux-install:
+    name: Linux install (${{ matrix.image }}, ${{ matrix.kind }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [version, linux-packages]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'debian:stable', kind: deb }
+          - { image: 'ubuntu:latest', kind: deb }
+          - { image: 'fedora:latest', kind: rpm }
+          - { image: 'debian:stable', kind: appimage }
+          - { image: 'ubuntu:latest', kind: appimage }
+          - { image: 'fedora:latest', kind: appimage }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-linux
+          path: packages/current
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-packages-linux
+          path: packages/old
+      - shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          IMAGE: ${{ matrix.image }}
+          KIND: ${{ matrix.kind }}
+        run: |
+          set -euo pipefail
+          case "$KIND" in
+            deb) old=packages/old/keymeter_0.0.1-1_amd64.deb; new="packages/current/keymeter_${VERSION}-1_amd64.deb" ;;
+            rpm) old=packages/old/keymeter-0.0.1-1.x86_64.rpm; new="packages/current/keymeter-${VERSION}-1.x86_64.rpm" ;;
+            appimage) old=packages/old/KeyMeter-0.0.1-x86_64.AppImage; new="packages/current/KeyMeter-${VERSION}-x86_64.AppImage" ;;
+          esac
+          options=()
+          if [[ $KIND == appimage ]]; then options+=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined); fi
+          docker run --rm "${options[@]}" -e KEYMETER_DISPOSABLE=1 -v "$PWD:/workspace:ro" -w /workspace "$IMAGE" bash packaging/linux/test-package "$KIND" "$old" "$new"
