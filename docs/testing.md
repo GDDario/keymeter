@@ -41,6 +41,10 @@ They press only F23 and F24, click inside a window of their own, and undo each p
 
 They cover all four metrics, held keys, absolute moves, queue overflow, the command-line controls, a killed monitor, a blocked final save, both locks, Ctrl+Break, and the end-of-session messages. Injected input does not establish the behavior of physical devices, and a sent end-of-session message is not a real sign-out or shutdown.
 
+For guided physical input checks, build the release executable and run `pwsh -File scripts/validate-windows.ps1` at the computer with other KeyMeter processes stopped. Use `-Only` to select scenarios, or `-PrepareSessionEnd` before signing out or restarting and `-VerifySessionEnd` after signing back in. The script uses temporary databases and reports measured results; it does not validate devices or scenarios that were skipped, and the session-end check does not verify individual counts.
+
+The ten native tests passed on 2027-01-01 on Windows 11 Home Single Language build 26300. One of them compares known keypresses, clicks, scroll steps, and pointer movement with all four totals in `keymeter stats`. The guided physical checks have not been run yet.
+
 Validated on 2026-12-31 on Windows 11 Home Single Language build 26300 with rustc 1.101.0, MSVC 14.35, and Windows SDK 10.0.22000. A release monitor left idle for 45 seconds used no measurable CPU time, with a 9.6 MiB working set, 1.5 MiB of private memory, and 5 threads.
 
 ## Commands

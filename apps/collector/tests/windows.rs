@@ -373,6 +373,34 @@ fn background_monitor_is_controlled_from_the_command_line() {
 
 #[test]
 #[ignore = "injects input into the current desktop"]
+fn known_input_updates_every_total_in_stats() {
+    let _desktop = exclusive_desktop();
+    let _shield = ClickShield::under_the_cursor();
+    let directory = tempdir().unwrap();
+    let directory = directory.path();
+    let _cleanup = StopOnDrop(directory);
+
+    assert!(succeed(directory, "start").starts_with("started, pid "));
+    for scan_code in [F23, F24, F23] {
+        press(scan_code);
+    }
+    mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0);
+    mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0);
+    mouse(MOUSEEVENTF_XDOWN, 0, 0, i32::from(XBUTTON1));
+    mouse(MOUSEEVENTF_XUP, 0, 0, i32::from(XBUTTON1));
+    for flags in [MOUSEEVENTF_WHEEL, MOUSEEVENTF_HWHEEL] {
+        mouse(flags, 0, 0, 120);
+        mouse(flags, 0, 0, -120);
+    }
+    mouse(MOUSEEVENTF_MOVE, 30, 40, 0);
+    mouse(MOUSEEVENTF_MOVE, -30, -40, 0);
+    settle();
+    assert_eq!(succeed(directory, "stop"), "stopped\n");
+    assert_eq!(committed_totals(directory), [3, 2, 4, 100]);
+}
+
+#[test]
+#[ignore = "injects input into the current desktop"]
 fn killed_monitor_keeps_committed_totals_and_can_be_started_again() {
     let _desktop = exclusive_desktop();
     let directory = tempdir().unwrap();
