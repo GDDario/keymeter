@@ -4,7 +4,7 @@ Status: Accepted design direction; implementation pending.
 
 ## Context
 
-Phase 1 needs official packages for the `keymeter` collector without a desktop application. The first release requires a project license and notices for statically linked dependencies; the repository has no license yet. Installers must preserve per-user statistics and the lifecycle in [ADR 0004](0004-independent-lifecycle.md).
+Phase 1 needs official packages for the `keymeter` collector without a desktop application. The project is licensed under MIT OR Apache-2.0. The first release requires notices for statically linked dependencies. Installers must preserve per-user statistics and the lifecycle in [ADR 0004](0004-independent-lifecycle.md).
 
 ## Decision
 
