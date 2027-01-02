@@ -9,3 +9,4 @@ Each ADR records its decision status. See the [roadmap](../roadmap.md) for deliv
 - [0005: Tauri 2 desktop](0005-tauri-desktop.md)
 - [0006: Local IPC](0006-local-ipc.md)
 - [0007: Wayland monitoring feasibility](0007-wayland-monitoring-feasibility.md) (Proposed)
+- [0008: Collector installers](0008-installers.md)

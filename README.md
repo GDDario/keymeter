@@ -4,7 +4,7 @@ Offline-first, privacy-focused keyboard and mouse activity statistics. Linux X11
 
 ## Current scope
 
-The Rust collector counts keyboard and mouse activity on Linux X11 and Windows and stores UTC daily totals in SQLite: keypresses, clicks, scroll steps, and pointer distance in device units. A command line starts it in the background, pauses, resumes, stops, and shows daily totals; one monitor runs per user. Hourly metrics, autostart, IPC, and Wayland feasibility are future work. No Tauri application or frontend dependencies are initialized.
+The Rust collector counts keyboard and mouse activity on Linux X11 and Windows and stores UTC daily totals in SQLite: keypresses, clicks, scroll steps, and pointer distance in device units. A command line starts it in the background, pauses, resumes, stops, and shows daily totals; one monitor runs per user. Installers for Windows, deb, rpm, and AppImage are planned. Hourly metrics, autostart, IPC, and Wayland feasibility are future work. No Tauri application or frontend dependencies are initialized.
 
 ## Repository
 
