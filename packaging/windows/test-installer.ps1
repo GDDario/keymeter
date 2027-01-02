@@ -23,7 +23,7 @@ $script:logNumber = 0
 $script:blocker = $null
 function Assert($condition, [string] $message) { if (-not $condition) { throw $message } }
 function UserPath { return $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
-function AppEntries { return @((UserPath -split ';') | Where-Object { $_.TrimEnd('\') -ieq $install.TrimEnd('\') }).Count }
+function AppEntries { return @(((UserPath) -split ';') | Where-Object { $_.TrimEnd('\') -ieq $install.TrimEnd('\') }).Count }
 function Entry {
     $entries = @(Get-ChildItem $registry -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq 'KeyMeter' })
     Assert ($entries.Count -le 1) 'Multiple KeyMeter uninstall entries found.'
@@ -67,7 +67,7 @@ function Totals([int] $expected) {
 }
 function CheckPath([int] $count) {
     Assert ((AppEntries) -eq $count) "Expected $count installation PATH entries."
-    $withoutApp = @((UserPath -split ';') | Where-Object { $_.TrimEnd('\') -ine $install.TrimEnd('\') }) -join ';'
+    $withoutApp = @(((UserPath) -split ';') | Where-Object { $_.TrimEnd('\') -ine $install.TrimEnd('\') }) -join ';'
     Assert ($withoutApp -ceq $initialPath) 'Unrelated PATH entries changed or were expanded.'
     Assert ($envKey.GetValueKind('Path') -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) 'PATH is not expandable.'
 }
