@@ -69,3 +69,7 @@ Pending aggregates exist only in memory until an explicit transactional flush. N
 ## Contributing and next steps
 
 Read [AGENTS.md](AGENTS.md), [conventions](docs/conventions.md), [testing](docs/testing.md), and [ADRs](docs/adr/README.md). TDD is mandatory. Follow the [roadmap](docs/roadmap.md) for hourly and history rules, remaining lifecycle behavior, Windows validation, IPC, and the Wayland investigation. Wayland global monitoring is currently unsupported. Any future support must respect OS access restrictions and user consent. Phase 2 will add Tauri 2, React, strict TypeScript, and Vite only after authorization.
+
+## License
+
+Licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

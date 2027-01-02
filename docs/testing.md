@@ -53,6 +53,8 @@ Run `cargo test --workspace`; focus with `cargo test -p keymeter-collector <test
 
 The [GitHub Actions workflow](../.github/workflows/tests.yml) runs formatting, Clippy, tests, and a release build on Linux for every pull request and push to `main`. The same workflow runs Clippy, tests, the native Windows tests, and a release build on Windows. Native X11 integration remains opt-in.
 
+The [Packages workflow](../.github/workflows/packages.yml) checks release builds and native tests on Windows and musl Linux, verifies static linking, and generates dependency notices for packaging changes and release tags.
+
 ## Resource measurements
 
 With `Xvfb`, Cargo, Python 3, `libX11` and `libXtst` installed, run:
