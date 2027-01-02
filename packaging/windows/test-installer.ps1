@@ -25,7 +25,7 @@ function Assert($condition, [string] $message) { if (-not $condition) { throw $m
 function UserPath { return $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
 function AppEntries { return @((UserPath -split ';') | Where-Object { $_.TrimEnd('\') -ieq $install.TrimEnd('\') }).Count }
 function Entry {
-    $entries = @(Get-ChildItem $registry | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq 'KeyMeter' })
+    $entries = @(Get-ChildItem $registry -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq 'KeyMeter' })
     Assert ($entries.Count -le 1) 'Multiple KeyMeter uninstall entries found.'
     if ($entries.Count) { return $entries[0] }
     return $null
