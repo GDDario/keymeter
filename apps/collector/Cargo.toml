@@ -8,6 +8,37 @@ repository.workspace = true
 description = "Offline keyboard and mouse activity statistics"
 publish = false
 
+[package.metadata.deb]
+name = "keymeter"
+maintainer = "The KeyMeter contributors <https://github.com/GDDario/keymeter>"
+section = "utils"
+depends = ""
+revision = "1"
+extended-description = "Counts keypresses, clicks, scroll steps and pointer distance, storing daily totals only. Works in X11 sessions, not Wayland sessions. Start it with `keymeter start`."
+strip = false
+separate-debug-symbols = false
+assets = [
+    ["target/release/keymeter", "usr/bin/keymeter", "755"],
+    ["../../LICENSE-MIT", "usr/share/doc/keymeter/LICENSE-MIT", "644"],
+    ["../../LICENSE-APACHE", "usr/share/doc/keymeter/LICENSE-APACHE", "644"],
+    ["../../packaging/linux/copyright", "usr/share/doc/keymeter/copyright", "644"],
+    ["../../target/notices/THIRD-PARTY-NOTICES.txt", "usr/share/doc/keymeter/THIRD-PARTY-NOTICES.txt", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "keymeter"
+vendor = "The KeyMeter contributors <https://github.com/GDDario/keymeter>"
+release = "1"
+auto-req = "no"
+group = "Applications/System"
+description = "Counts keypresses, clicks, scroll steps and pointer distance, storing daily totals only. Works in X11 sessions, not Wayland sessions. Start it with `keymeter start`."
+assets = [
+    { source = "target/x86_64-unknown-linux-musl/release/keymeter", dest = "/usr/bin/keymeter", mode = "755" },
+    { source = "LICENSE-MIT", dest = "/usr/share/doc/keymeter/LICENSE-MIT", mode = "644", license = true },
+    { source = "LICENSE-APACHE", dest = "/usr/share/doc/keymeter/LICENSE-APACHE", mode = "644", license = true },
+    { source = "target/notices/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/keymeter/THIRD-PARTY-NOTICES.txt", mode = "644", doc = true },
+]
+
 [[bin]]
 name = "keymeter"
 path = "src/main.rs"

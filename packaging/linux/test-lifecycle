@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# == 0 || ${DISPLAY+x} ]]; then
+  echo "Usage: unset DISPLAY and pass the command to test" >&2
+  exit 2
+fi
+if [[ $(id -u) == 0 ]]; then
+  echo "Run lifecycle tests as an ordinary user" >&2
+  exit 2
+fi
+command=("$@")
+work=$(mktemp -d)
+export XDG_RUNTIME_DIR="$work/runtime"
+export XDG_DATA_HOME="${KEYMETER_DATA_HOME:-$work/data}"
+export XDG_SESSION_TYPE=x11
+unset WAYLAND_DISPLAY
+mkdir -p "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+chmod 700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+server=
+cleanup() {
+  "${command[@]}" stop >/dev/null 2>&1 || true
+  if [[ -n $server ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp 3>"$work/display" >"$work/xvfb.log" 2>&1 &
+server=$!
+deadline=$((SECONDS + 15))
+until [[ -s $work/display ]]; do
+  if ! kill -0 "$server" 2>/dev/null || (( SECONDS >= deadline )); then
+    echo "Xvfb did not become ready" >&2
+    cat "$work/xvfb.log" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+export DISPLAY=":$(cat "$work/display")"
+keys=${KEYMETER_BASE_KEYS:-0}
+clicks=${KEYMETER_BASE_CLICKS:-0}
+scroll=${KEYMETER_BASE_SCROLL:-0}
+motion=${KEYMETER_BASE_MOTION:-0}
+totals() {
+  "${command[@]}" stats --days 2 | awk 'NR > 1 { for (i=2;i<=5;i++) a[i]+=$i } END { printf "%.0f %.0f %.0f %.0f\n", a[2],a[3],a[4],a[5] }'
+}
+expect_totals() {
+  local expected="$1" actual deadline=$((SECONDS + 20))
+  while :; do
+    actual=$(totals)
+    [[ $actual == "$expected" ]] && return
+    if (( SECONDS >= deadline )); then
+      echo "Expected totals $expected; got $actual" >&2
+      exit 1
+    fi
+    sleep 0.1
+  done
+}
+expect_status() {
+  local status
+  status=$("${command[@]}" status)
+  if [[ $status != "$1"* ]]; then echo "Expected status $1; got $status" >&2; exit 1; fi
+}
+expect_totals "$keys $clicks $scroll $motion"
+"${command[@]}" start
+expect_status 'running, pid '
+xdotool key a b c
+xdotool click 1
+xdotool click 4
+expect_totals "$((keys + 3)) $((clicks + 1)) $((scroll + 1)) $motion"
+"${command[@]}" pause
+expect_status 'paused, pid '
+xdotool key d e
+xdotool click 1
+xdotool click 4
+sleep 1
+"${command[@]}" resume
+expect_status 'running, pid '
+xdotool key f
+xdotool click 3
+xdotool click 5
+expect_totals "$((keys + 4)) $((clicks + 2)) $((scroll + 2)) $motion"
+"${command[@]}" stop
+expect_status stopped
+actual=$(totals)
+expected="$((keys + 4)) $((clicks + 2)) $((scroll + 2)) $motion"
+if [[ $actual != "$expected" ]]; then echo "Expected totals $expected; got $actual" >&2; exit 1; fi
+echo "Lifecycle totals: $actual"

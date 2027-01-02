@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 3 || ${KEYMETER_DISPOSABLE:-} != 1 || $(id -u) != 0 ]]; then
+  echo "Run as root in a disposable container: test-package <deb|rpm|appimage> <old> <new>" >&2
+  exit 2
+fi
+kind=$1
+old=$(realpath "$2")
+new=$(realpath "$3")
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+case $kind in deb|rpm|appimage) ;; *) echo "Unknown package type: $kind" >&2; exit 2 ;; esac
+extra=()
+if [[ $kind == appimage ]]; then extra+=(fuse3); fi
+if command -v apt-get >/dev/null; then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xdotool procps "${extra[@]}"
+else
+  dnf install -y xorg-x11-server-Xvfb xdotool procps-ng "${extra[@]}"
+fi
+useradd -m keymetertest
+work=$(mktemp -d)
+chmod 755 "$work"
+mkdir "$work/runtime" "$work/data"
+chown -R keymetertest:keymetertest "$work/runtime" "$work/data"
+chmod 700 "$work/runtime" "$work/data"
+server=
+monitor=
+mount_dir=
+cleanup() {
+  if [[ -n $monitor ]]; then kill -TERM "$monitor" 2>/dev/null || true; fi
+  if [[ -n $mount_dir ]]; then
+    local deadline=$((SECONDS + 15))
+    while [[ -d $mount_dir ]] && (( SECONDS < deadline )); do sleep 0.1; done
+    if [[ -d $mount_dir ]]; then echo "AppImage mount remained: $mount_dir" >&2; fi
+  fi
+  if [[ -n $server ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+as_user() {
+  runuser -u keymetertest -- env HOME=/home/keymetertest XDG_RUNTIME_DIR="$work/runtime" \
+    XDG_DATA_HOME="$work/data" XDG_SESSION_TYPE=x11 DISPLAY="${DISPLAY:-}" "$@"
+}
+lifecycle() {
+  runuser -u keymetertest -- env -u DISPLAY HOME=/home/keymetertest \
+    KEYMETER_DATA_HOME="$work/data" KEYMETER_BASE_KEYS="$1" KEYMETER_BASE_CLICKS="$2" \
+    KEYMETER_BASE_SCROLL="$3" bash "$script_dir/test-lifecycle" "${@:4}"
+}
+expect_equal() {
+  if [[ $1 != "$2" ]]; then echo "Expected $2; got $1" >&2; exit 1; fi
+}
+check_package() {
+  local file=$1 version=$2 name arch scripts deps files expected
+  if [[ $kind == deb ]]; then
+    name=$(dpkg-deb -f "$file" Package)
+    arch=$(dpkg-deb -f "$file" Architecture)
+    expect_equal "$(dpkg-deb -f "$file" Version)" "$version-1"
+    deps=$(dpkg-deb -f "$file" Depends)
+    expect_equal "$deps" ''
+    mkdir -p "$work/control"
+    rm -f "$work/control"/*
+    dpkg-deb -e "$file" "$work/control"
+    for script in preinst postinst prerm postrm; do
+      if [[ -e $work/control/$script ]]; then echo "Unexpected $script" >&2; exit 1; fi
+    done
+    files=$(dpkg-deb --fsys-tarfile "$file" | tar -tvf -)
+    grep -Eq '^-rwxr-xr-x .*\./usr/bin/keymeter$' <<<"$files" || { echo 'Missing executable or wrong mode' >&2; exit 1; }
+    for path in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt copyright; do
+      grep -Eq "^-rw-r--r-- .*\./usr/share/doc/keymeter/$path$" <<<"$files" || { echo "Missing $path or wrong mode" >&2; exit 1; }
+    done
+    expect_equal "$(grep -c '^-\|^l' <<<"$files")" 5
+    expect_equal "$arch" amd64
+  else
+    name=$(rpm -qp --qf '%{NAME}' "$file")
+    arch=$(rpm -qp --qf '%{ARCH}' "$file")
+    expect_equal "$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$file")" "$version-1"
+    expect_equal "$(rpm -qp --qf '%{LICENSE}' "$file")" 'MIT OR Apache-2.0'
+    scripts=$(rpm -qp --scripts "$file")
+    expect_equal "$scripts" ''
+    deps=$(rpm -qp --requires "$file" | grep -v '^rpmlib(' || true)
+    expect_equal "$deps" ''
+    files=$(rpm -qp --dump "$file")
+    for path in /usr/bin/keymeter /usr/share/doc/keymeter/LICENSE-MIT /usr/share/doc/keymeter/LICENSE-APACHE /usr/share/doc/keymeter/THIRD-PARTY-NOTICES.txt; do
+      expected=0100644
+      [[ $path == /usr/bin/keymeter ]] && expected=0100755
+      awk -v p="$path" -v m="$expected" '$1 == p && $5 == m { found=1 } END { exit !found }' <<<"$files" || { echo "Missing $path or wrong mode" >&2; exit 1; }
+    done
+    for path in /usr/share/doc/keymeter/LICENSE-MIT /usr/share/doc/keymeter/LICENSE-APACHE; do
+      rpm -qp --qf '[%{FILENAMES} %{FILEFLAGS}\n]' "$file" | awk -v p="$path" '$1 == p && int($2 / 128) % 2 == 1 { found=1 } END { exit !found }' || { echo "License flag missing for $path" >&2; exit 1; }
+    done
+    expect_equal "$(wc -l <<<"$files" | tr -d ' ')" 4
+    expect_equal "$arch" x86_64
+  fi
+  expect_equal "$name" keymeter
+}
+case $kind in
+  deb) new_version=${new##*/keymeter_}; new_version=${new_version%-1_amd64.deb} ;;
+  rpm) new_version=${new##*/keymeter-}; new_version=${new_version%-1.x86_64.rpm} ;;
+  appimage) new_version=${new##*/KeyMeter-}; new_version=${new_version%-x86_64.AppImage} ;;
+esac
+if [[ $kind != appimage ]]; then
+  check_package "$old" 0.0.1
+  check_package "$new" "$new_version"
+  if [[ $kind == deb ]]; then dpkg -i "$old"; else rpm -i "$old"; fi
+  lifecycle 0 0 0 /usr/bin/keymeter
+else
+  cp "$old" "$work/old.AppImage"
+  cp "$new" "$work/new.AppImage"
+  chmod 755 "$work/old.AppImage" "$work/new.AppImage"
+  old=$work/old.AppImage
+  new=$work/new.AppImage
+  lifecycle 0 0 0 "$old"
+fi
+
+runuser -u keymetertest -- Xvfb -displayfd 3 -screen 0 1024x768x24 -nolisten tcp 3>"$work/display" >"$work/xvfb.log" 2>&1 &
+server=$!
+deadline=$((SECONDS + 15))
+until [[ -s $work/display ]]; do
+  if ! kill -0 "$server" 2>/dev/null || (( SECONDS >= deadline )); then echo 'Xvfb did not start' >&2; cat "$work/xvfb.log" >&2; exit 1; fi
+  sleep 0.1
+done
+export DISPLAY=":$(cat "$work/display")"
+if [[ $kind == appimage ]]; then command=($old); else command=(/usr/bin/keymeter); fi
+start=$(as_user "${command[@]}" start)
+[[ $start =~ ^started,\ pid\ ([0-9]+)$ ]] || { echo "Unexpected start: $start" >&2; exit 1; }
+monitor=${BASH_REMATCH[1]}
+if [[ $kind == appimage ]]; then
+  executable=$(as_user readlink "/proc/$monitor/exe")
+  [[ $executable == /tmp/.mount_*/* ]] || { echo "Unexpected monitor path: $executable" >&2; exit 1; }
+  mount_dir=${executable%%/usr/bin/keymeter}
+  [[ -d $mount_dir ]] || { echo 'AppImage mount is missing' >&2; exit 1; }
+fi
+as_user xdotool key g h
+deadline=$((SECONDS + 20))
+while :; do
+  actual=$(as_user "${command[@]}" stats --days 2 | awk 'NR>1 {for(i=2;i<=5;i++) a[i]+=$i} END {printf "%.0f %.0f %.0f %.0f",a[2],a[3],a[4],a[5]}')
+  [[ $actual == '6 2 2 0' ]] && break
+  if (( SECONDS >= deadline )); then echo "Expected 6 2 2 0; got $actual" >&2; exit 1; fi
+  sleep 0.1
+done
+if [[ $kind == deb ]]; then dpkg -i "$new"; elif [[ $kind == rpm ]]; then rpm -U "$new"; fi
+kill -0 "$monitor" || { echo 'Monitor exited during upgrade' >&2; exit 1; }
+if [[ $kind == appimage ]]; then command=($new); fi
+[[ $(as_user "${command[@]}" status) == "running, pid $monitor" ]] || { echo 'Monitor status changed' >&2; exit 1; }
+as_user "${command[@]}" stop
+monitor=
+if [[ $kind == appimage ]]; then
+  deadline=$((SECONDS + 15))
+  while [[ -d $mount_dir ]]; do
+    if (( SECONDS >= deadline )); then echo "Mount remained: $mount_dir" >&2; exit 1; fi
+    sleep 0.1
+  done
+  mount_dir=
+fi
+lifecycle 6 2 2 "${command[@]}"
+if [[ $kind == appimage ]]; then
+  find /tmp -maxdepth 1 -type d -name 'appimage_extracted_*' -print | sort > "$work/extracted-before"
+  lifecycle 10 4 4 "$new" --appimage-extract-and-run
+  find /tmp -maxdepth 1 -type d -name 'appimage_extracted_*' -print | sort > "$work/extracted-after"
+  echo 'Extraction directories remaining in /tmp:'
+  comm -13 "$work/extracted-before" "$work/extracted-after"
+  if mount | grep -F '/tmp/.mount_' ; then echo 'AppImage mount remains' >&2; exit 1; fi
+else
+  cp /usr/bin/keymeter "$work/keymeter"
+  start=$(as_user /usr/bin/keymeter start)
+  [[ $start =~ ^started,\ pid\ ([0-9]+)$ ]] || { echo "Unexpected start: $start" >&2; exit 1; }
+  monitor=${BASH_REMATCH[1]}
+  as_user xdotool key i j
+  sleep 1
+  if [[ $kind == deb ]]; then dpkg -r keymeter; else rpm -e keymeter; fi
+  [[ ! -e /usr/bin/keymeter && ! -e /usr/share/doc/keymeter ]] || { echo 'Package files remain' >&2; exit 1; }
+  [[ -f $work/data/keymeter/statistics.sqlite3 ]] || { echo 'Statistics were removed' >&2; exit 1; }
+  kill -0 "$monitor" || { echo 'Monitor exited during removal' >&2; exit 1; }
+  kill -TERM "$monitor"
+  monitor=
+  deadline=$((SECONDS + 20))
+  while [[ $(as_user "$work/keymeter" status) != stopped ]]; do
+    if (( SECONDS >= deadline )); then echo 'Monitor did not stop' >&2; exit 1; fi
+    sleep 0.1
+  done
+  actual=$(as_user "$work/keymeter" stats --days 2 | awk 'NR>1 {for(i=2;i<=5;i++) a[i]+=$i} END {printf "%.0f %.0f %.0f %.0f",a[2],a[3],a[4],a[5]}')
+  expect_equal "$actual" '12 4 4 0'
+fi
+echo "$kind package lifecycle passed"

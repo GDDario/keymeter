@@ -57,6 +57,8 @@ The [Packages workflow](../.github/workflows/packages.yml) checks release builds
 
 The Windows installer job runs on a disposable runner using its real per-user paths. It tests installation, capture, upgrade and removal, including blocked final saves and preserved statistics. Manual Windows 11 installer validation remains necessary.
 
+The Linux package workflow tests deb on Debian and Ubuntu, rpm on Fedora, and AppImage on all three in disposable containers. It uses Xvfb and synthetic input to check lifecycle totals, upgrades, removal, and retained statistics; AppImage tests also check its mount and extraction behavior. These checks do not replace validation in a real X11 desktop session.
+
 ## Resource measurements
 
 With `Xvfb`, Cargo, Python 3, `libX11` and `libXtst` installed, run:
